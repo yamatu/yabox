@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRightLeft,
   Banknote,
+  Check,
   Copy,
   Percent,
   Plus,
@@ -55,6 +56,7 @@ export function ReferralsPage() {
 
   const [ledgerPage, setLedgerPage] = useState(1);
   const [generating, setGenerating] = useState(false);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferMajor, setTransferMajor] = useState('');
@@ -104,7 +106,13 @@ export function ReferralsPage() {
   const handleCopyInviteLink = async (code: string) => {
     const url = `${window.location.origin}/register?code=${encodeURIComponent(code)}`;
     const ok = await copyToClipboard(url);
-    if (ok) toast.success(t('common.copied'));
+    if (ok) {
+      setCopiedCode(code);
+      toast.success(t('common.copied'));
+      setTimeout(() => {
+        setCopiedCode((prev) => (prev === code ? null : prev));
+      }, 2000);
+    }
   };
 
   const handleTransferSubmit = async (e: FormEvent) => {
@@ -156,7 +164,7 @@ export function ReferralsPage() {
       key: 'code',
       header: t('referrals.code'),
       render: (row) => (
-        <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
+        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-xs font-medium text-[var(--ink-primary)]">
           {row.code}
         </span>
       ),
@@ -180,16 +188,25 @@ export function ReferralsPage() {
       key: 'actions',
       header: t('common.actions'),
       align: 'right',
-      render: (row) => (
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => handleCopyInviteLink(row.code)}
-          leftIcon={<Copy className="h-3.5 w-3.5" />}
-        >
-          {t('referrals.copyInviteLink')}
-        </Button>
-      ),
+      render: (row) => {
+        const isCopied = copiedCode === row.code;
+        return (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void handleCopyInviteLink(row.code)}
+            leftIcon={
+              isCopied ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )
+            }
+          >
+            {isCopied ? `${t('common.copiedShort')} ✓` : t('referrals.copyInviteLink')}
+          </Button>
+        );
+      },
     },
   ];
 
@@ -239,7 +256,7 @@ export function ReferralsPage() {
         <p className="mt-1 text-sm text-[var(--ink-muted)]">{t('referrals.subtitle')}</p>
       </div>
 
-      {/* Flat Commission Hero Card */}
+      {/* Commission Hero Card */}
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-5 pt-5">
           <div>
@@ -334,6 +351,18 @@ export function ReferralsPage() {
             columns={codeColumns}
             rowKey={(r) => r.code}
             emptyTitle={t('referrals.noCodes')}
+            emptyDescription={t('referrals.noCodesDesc')}
+            emptyAction={
+              <Button
+                size="sm"
+                variant="primary"
+                loading={generating}
+                onClick={handleGenerateCode}
+                leftIcon={<Plus className="h-3.5 w-3.5" />}
+              >
+                {t('referrals.generateCode')}
+              </Button>
+            }
           />
         </CardContent>
       </Card>
@@ -350,6 +379,7 @@ export function ReferralsPage() {
             rowKey={(r) => r.id}
             loading={ledgerQuery.isLoading}
             emptyTitle={t('referrals.noLedger')}
+            emptyDescription={t('referrals.noLedgerDesc')}
             pagination={
               ledgerQuery.data?.meta
                 ? {
@@ -384,6 +414,15 @@ export function ReferralsPage() {
             })}
             value={transferMajor}
             onChange={(e) => setTransferMajor(e.target.value)}
+            rightAddon={
+              <button
+                type="button"
+                onClick={() => setTransferMajor((availableCents / 100).toFixed(2))}
+                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+              >
+                {t('referrals.transferAll')}
+              </button>
+            }
             required
           />
           <div className="flex justify-end gap-2">

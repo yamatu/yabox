@@ -2,6 +2,7 @@ package handler
 
 import (
 	"math"
+	"net/http"
 	"strings"
 	"time"
 
@@ -83,8 +84,7 @@ func (h *PortalAccountHandler) UpdateProfile(c *gin.Context) {
 		RemindExpire  *bool `json:"remind_expire"`
 		RemindTraffic *bool `json:"remind_traffic"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid profile update payload")
+	if !bindJSON(c, &body, "Invalid profile update payload") {
 		return
 	}
 	if err := h.services.User.UpdatePreferences(c.Request.Context(), middleware.UserID(c), body.RemindExpire, body.RemindTraffic); err != nil {
@@ -100,8 +100,7 @@ func (h *PortalAccountHandler) ChangePassword(c *gin.Context) {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid password payload")
+	if !bindJSON(c, &body, "Invalid password payload") {
 		return
 	}
 	if err := h.services.Auth.ChangePassword(
@@ -198,7 +197,10 @@ func (h *PortalAccountHandler) Handoff(c *gin.Context) {
 	var body struct {
 		Redirect string `json:"redirect"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil && middleware.IsMaxBytesError(err) {
+		resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Request payload too large")
+		return
+	}
 	ctx := c.Request.Context()
 	res, err := h.services.Auth.CreateQuickLoginURL(
 		ctx,

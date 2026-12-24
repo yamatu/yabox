@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -17,6 +20,7 @@ import (
 type PortalCommerceHandler struct {
 	cfg      *config.Config
 	services *service.Container
+	rl       *middleware.RateLimiter
 }
 
 // NewPortalCommerceHandler constructs a PortalCommerceHandler.
@@ -27,11 +31,28 @@ func NewPortalCommerceHandler(cfg *config.Config, services *service.Container) *
 	return &PortalCommerceHandler{cfg: cfg, services: services}
 }
 
+// SetRateLimiter attaches a RateLimiter for voucher and gift-card abuse protection.
+func (h *PortalCommerceHandler) SetRateLimiter(rl *middleware.RateLimiter) {
+	h.rl = rl
+}
+
+func (h *PortalCommerceHandler) limitUserAndIP(prefix string, limit int, window time.Duration) gin.HandlerFunc {
+	if h.rl == nil {
+		return func(c *gin.Context) { c.Next() }
+	}
+	return h.rl.ByKey(prefix, limit, window, func(c *gin.Context) string {
+		if uid := middleware.UserID(c); uid > 0 {
+			return "u:" + strconv.FormatInt(uid, 10) + ":" + c.ClientIP()
+		}
+		return c.ClientIP()
+	})
+}
+
 // RegisterRoutes mounts commerce endpoints under the authenticated {api}/me router group.
 func (h *PortalCommerceHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/plans", h.ListPlans)
 	rg.GET("/plans/:id", h.GetPlan)
-	rg.POST("/vouchers/verify", h.VerifyVoucher)
+	rg.POST("/vouchers/verify", h.limitUserAndIP("portal:voucher", 30, time.Minute), h.VerifyVoucher)
 
 	rg.GET("/orders", h.ListOrders)
 	rg.POST("/orders", h.CreateOrder)
@@ -45,8 +66,8 @@ func (h *PortalCommerceHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/gateways", h.ListGateways)
 
 	rg.GET("/cards/types", h.ListCardTypes)
-	rg.POST("/cards/preview", h.PreviewCard)
-	rg.POST("/cards/redeem", h.RedeemCard)
+	rg.POST("/cards/preview", h.limitUserAndIP("portal:card_preview", 30, time.Minute), h.PreviewCard)
+	rg.POST("/cards/redeem", h.limitUserAndIP("portal:card_redeem", 20, time.Minute), h.RedeemCard)
 	rg.GET("/cards/history", h.CardHistory)
 	rg.GET("/cards/history/:id", h.CardHistoryDetail)
 
@@ -95,8 +116,7 @@ func (h *PortalCommerceHandler) VerifyVoucher(c *gin.Context) {
 		PlanID *int64 `json:"plan_id"`
 		Period string `json:"period"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid voucher payload")
+	if !bindJSON(c, &body, "Invalid voucher payload") {
 		return
 	}
 	ctx := c.Request.Context()
@@ -166,8 +186,7 @@ func (h *PortalCommerceHandler) CreateOrder(c *gin.Context) {
 		VoucherCode string `json:"voucher_code"`
 		CouponCode  string `json:"coupon_code"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid order payload")
+	if !bindJSON(c, &body, "Invalid order payload") {
 		return
 	}
 	code := strings.TrimSpace(body.VoucherCode)
@@ -243,7 +262,10 @@ func (h *PortalCommerceHandler) PayOrder(c *gin.Context) {
 		Token     string `json:"token"`
 		ReturnURL string `json:"return_url"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil && middleware.IsMaxBytesError(err) {
+		resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Request payload too large")
+		return
+	}
 	gwID := body.GatewayID
 	if gwID <= 0 {
 		gwID = body.Method
@@ -311,8 +333,7 @@ func (h *PortalCommerceHandler) PreviewCard(c *gin.Context) {
 	var body struct {
 		Code string `json:"code"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid gift card payload")
+	if !bindJSON(c, &body, "Invalid gift card payload") {
 		return
 	}
 	preview, err := h.services.GiftCard.Preview(c.Request.Context(), middleware.UserID(c), body.Code)
@@ -328,8 +349,7 @@ func (h *PortalCommerceHandler) RedeemCard(c *gin.Context) {
 	var body struct {
 		Code string `json:"code"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid gift card payload")
+	if !bindJSON(c, &body, "Invalid gift card payload") {
 		return
 	}
 	res, err := h.services.GiftCard.Redeem(
@@ -435,8 +455,7 @@ func (h *PortalCommerceHandler) TransferCommission(c *gin.Context) {
 		AmountCents int64 `json:"amount_cents"`
 		TransferAmt int64 `json:"transfer_amount"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid transfer payload")
+	if !bindJSON(c, &body, "Invalid transfer payload") {
 		return
 	}
 	amt := body.AmountCents
@@ -457,8 +476,7 @@ func (h *PortalCommerceHandler) RequestWithdraw(c *gin.Context) {
 		Method  string `json:"method"`
 		Account string `json:"account"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid withdrawal payload")
+	if !bindJSON(c, &body, "Invalid withdrawal payload") {
 		return
 	}
 	caseID, err := h.services.Invite.RequestWithdraw(c.Request.Context(), middleware.UserID(c), body.Method, body.Account)

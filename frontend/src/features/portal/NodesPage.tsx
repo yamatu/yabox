@@ -1,14 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { HelpCircle, RefreshCw, Server } from 'lucide-react';
+import { HelpCircle, RefreshCw, RotateCcw, Server } from 'lucide-react';
+import { cn } from '@/lib/cn';
 import { useT } from '@/i18n';
 import { getPortalEndpoints } from '@/api/portal';
 import {
   Badge,
   Button,
   DataTable,
-  Select,
   Switch,
   formatRelativeTime,
   getProtocolColor,
@@ -30,16 +30,11 @@ export function NodesPage() {
 
   const endpoints = endpointsQuery.data ?? [];
 
-  const protocolOptions = useMemo(() => {
+  const protocols = useMemo(() => {
     const set = new Set<string>();
     endpoints.forEach((e) => set.add(e.type.toLowerCase()));
-    return [
-      { label: t('nodes.allProtocols'), value: 'all' },
-      ...Array.from(set)
-        .sort()
-        .map((p) => ({ label: p.toUpperCase(), value: p })),
-    ];
-  }, [endpoints, t]);
+    return Array.from(set).sort();
+  }, [endpoints]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -56,6 +51,13 @@ export function NodesPage() {
   }, [endpoints, search, protocolFilter, onlineOnly]);
 
   const onlineCount = useMemo(() => endpoints.filter((e) => e.is_online).length, [endpoints]);
+  const hasActiveFilter = Boolean(search.trim() || protocolFilter !== 'all' || onlineOnly);
+
+  const resetFilters = () => {
+    setSearch('');
+    setProtocolFilter('all');
+    setOnlineOnly(false);
+  };
 
   const columns: DataTableColumn<PortalEndpointDTO>[] = [
     {
@@ -65,11 +67,10 @@ export function NodesPage() {
       render: (row) => (
         <div className="flex items-center gap-2.5">
           <span
-            className={
-              row.is_online
-                ? 'h-2 w-2 shrink-0 rounded-full bg-emerald-500'
-                : 'h-2 w-2 shrink-0 rounded-full bg-rose-500/80'
-            }
+            className={cn(
+              'h-2 w-2 shrink-0 rounded-full',
+              row.is_online ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]' : 'bg-rose-500/80',
+            )}
           />
           <span className="font-medium text-[var(--ink-primary)]">{row.name}</span>
         </div>
@@ -81,7 +82,7 @@ export function NodesPage() {
       sortable: true,
       render: (row) => (
         <span
-          className="inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-white uppercase tracking-wide"
+          className="inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-white uppercase tracking-wide shadow-xs"
           style={{ backgroundColor: getProtocolColor(row.type) }}
         >
           {row.type}
@@ -175,6 +176,42 @@ export function NodesPage() {
         </div>
       </div>
 
+      {/* Responsive Protocol Filter Pills */}
+      {protocols.length > 1 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setProtocolFilter('all')}
+            className={cn(
+              'rounded-lg border px-2.5 py-1 text-xs font-medium transition-all duration-150 cursor-pointer',
+              protocolFilter === 'all'
+                ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
+            )}
+          >
+            {t('nodes.allProtocols')} ({endpoints.length})
+          </button>
+          {protocols.map((proto) => {
+            const active = protocolFilter === proto;
+            return (
+              <button
+                key={proto}
+                type="button"
+                onClick={() => setProtocolFilter(proto)}
+                className={cn(
+                  'rounded-lg border px-2.5 py-1 text-xs font-medium uppercase transition-all duration-150 cursor-pointer',
+                  active
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                    : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
+                )}
+              >
+                {proto}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       <DataTable
         data={filtered}
         columns={columns}
@@ -186,28 +223,45 @@ export function NodesPage() {
         searchPlaceholder={t('nodes.searchPlaceholder')}
         toolbar={
           <div className="flex flex-wrap items-center gap-2.5">
-            <Select
-              value={protocolFilter}
-              onChange={(e) => setProtocolFilter(e.target.value)}
-              options={protocolOptions}
-              className="h-9 min-w-[136px]"
-            />
             <div className="flex h-9 items-center gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-3">
               <span className="text-xs font-medium text-[var(--ink-secondary)]">
                 {t('nodes.onlineOnly')}
               </span>
               <Switch checked={onlineOnly} onChange={setOnlineOnly} />
             </div>
+            {hasActiveFilter ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={resetFilters}
+                leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+              >
+                {t('common.clearFilters')}
+              </Button>
+            ) : null}
           </div>
         }
-        emptyTitle={t('nodes.noNodes')}
-        emptyDescription={t('nodes.noNodesDesc')}
+        emptyTitle={endpoints.length > 0 && hasActiveFilter ? t('nodes.noMatchTitle') : t('nodes.noNodes')}
+        emptyDescription={
+          endpoints.length > 0 && hasActiveFilter ? t('nodes.noMatchDesc') : t('nodes.noNodesDesc')
+        }
         emptyAction={
-          <Link to="/plans">
-            <Button variant="primary" leftIcon={<Server className="h-4 w-4" />}>
-              {t('dashboard.buySubscription')}
+          endpoints.length > 0 && hasActiveFilter ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={resetFilters}
+              leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+            >
+              {t('common.clearFilters')}
             </Button>
-          </Link>
+          ) : (
+            <Link to="/plans">
+              <Button variant="primary" leftIcon={<Server className="h-4 w-4" />}>
+                {t('dashboard.buyPlanCta')}
+              </Button>
+            </Link>
+          )
         }
       />
     </div>

@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   Archive,
   ArrowRight,
+  ArrowRightLeft,
+  Check,
   CheckCircle2,
   Code2,
   Copy,
@@ -73,6 +75,8 @@ export function MigrationPage() {
   // Fleet Node Config Generator state
   const [fleetFormat, setFleetFormat] = useState<'v2bx' | 'xrayr' | 'edge-agent'>('v2bx');
   const [fleetMode, setFleetMode] = useState<'native' | 'bridge'>('native');
+  const [importFocus, setImportFocus] = useState<'live' | 'snapshot' | null>(null);
+  const [copiedFleetNodeId, setCopiedFleetNodeId] = useState<number | null>(null);
 
   const bridgeStatusQuery = useQuery({
     queryKey: ['console', 'migration-bridge'],
@@ -167,44 +171,68 @@ export function MigrationPage() {
       : 100;
 
   const modeCards: Array<{
-    key: 'inspect' | 'import' | 'fleet';
+    key: 'modeA' | 'modeB' | 'modeC';
     tag: string;
     title: string;
     desc: string;
     icon: typeof Database;
     active: boolean;
+    onSelect: () => void;
   }> = [
     {
-      key: 'inspect',
+      key: 'modeA',
       tag: t('mig.modeA.tag'),
       title: t('mig.modeA.title'),
       desc: t('mig.modeA.desc'),
       icon: Database,
       active: tab === 'inspect',
+      onSelect: () => {
+        setImportFocus(null);
+        setTab('inspect');
+      },
     },
     {
-      key: 'import',
+      key: 'modeB',
       tag: t('mig.modeB.tag'),
       title: t('mig.modeB.title'),
       desc: t('mig.modeB.desc'),
-      icon: Archive,
-      active: tab === 'import',
+      icon: ArrowRightLeft,
+      active: tab === 'import' && importFocus !== 'snapshot',
+      onSelect: () => {
+        setImportFocus('live');
+        setTab('import');
+      },
     },
     {
-      key: 'fleet',
+      key: 'modeC',
       tag: t('mig.modeC.tag'),
       title: t('mig.modeC.title'),
       desc: t('mig.modeC.desc'),
-      icon: Code2,
-      active: tab === 'bridge' || tab === 'fleet',
+      icon: Archive,
+      active: tab === 'import' && importFocus === 'snapshot',
+      onSelect: () => {
+        setImportFocus('snapshot');
+        setTab('import');
+      },
     },
+  ];
+
+  const workflowSteps: Array<{
+    key: 'inspect' | 'import' | 'bridge' | 'fleet';
+    label: string;
+    done: boolean;
+  }> = [
+    { key: 'inspect', label: t('mig.step1'), done: Boolean(inspectReport?.ready) },
+    { key: 'import', label: t('mig.step2'), done: Boolean(importResult) },
+    { key: 'bridge', label: t('mig.step3'), done: Boolean(bridge && bridge.legacy_nodes_count === 0) },
+    { key: 'fleet', label: t('mig.step4'), done: Boolean((fleetConfigsQuery.data ?? []).length > 0 && tab === 'fleet') },
   ];
 
   return (
     <div className="space-y-6">
       <ConsolePageHeader title={t('mig.title')} description={t('mig.description')} />
 
-      {/* Minimalist Mode A / B / C Step Overview Cards */}
+      {/* Guided Mode A (原库直连) / Mode B (跨库导入) / Mode C (快照归档) Selector Cards */}
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
         {modeCards.map((card) => {
           const Icon = card.icon;
@@ -212,11 +240,11 @@ export function MigrationPage() {
             <button
               key={card.key}
               type="button"
-              onClick={() => setTab(card.key)}
-              className={`group rounded-xl border p-4 text-left transition-colors cursor-pointer ${
+              onClick={card.onSelect}
+              className={`group rounded-xl border p-4 text-left transition-all cursor-pointer ${
                 card.active
-                  ? 'border-[var(--accent-primary)]/40 bg-[var(--accent-soft)]/50'
-                  : 'border-[var(--border-default)] bg-[var(--surface-card)] hover:border-[var(--accent-primary)]/30'
+                  ? 'border-[var(--accent-primary)]/50 bg-[var(--accent-soft)]/55 shadow-[var(--shadow-card)]'
+                  : 'border-[var(--border-default)] bg-[var(--surface-card)] hover:border-[var(--accent-primary)]/35'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -230,6 +258,36 @@ export function MigrationPage() {
                 {card.title}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-[var(--ink-muted)]">{card.desc}</p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Visual 4-Step Cutover Progress Indicator */}
+      <div className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-2.5 shadow-[var(--shadow-card)] lg:grid-cols-4">
+        {workflowSteps.map((step) => {
+          const isCurrent = tab === step.key;
+          return (
+            <button
+              key={step.key}
+              type="button"
+              onClick={() => setTab(step.key)}
+              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
+                isCurrent
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              {step.done ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+              ) : (
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    isCurrent ? 'bg-[var(--accent-primary)]' : 'bg-[var(--border-strong)]'
+                  }`}
+                />
+              )}
+              <span className="truncate">{step.label}</span>
             </button>
           );
         })}
@@ -446,7 +504,13 @@ export function MigrationPage() {
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             {/* Cross-DB Live Import */}
-            <Card>
+            <Card
+              className={
+                importFocus === 'live'
+                  ? 'border-[var(--accent-primary)]/50 ring-1 ring-[var(--accent-primary)]/20'
+                  : undefined
+              }
+            >
               <CardHeader>
                 <div>
                   <CardTitle className="text-base">{t('mig.import.liveTitle')}</CardTitle>
@@ -494,7 +558,13 @@ export function MigrationPage() {
             </Card>
 
             {/* Portable .jsonl.gz Snapshot Export & Import */}
-            <Card>
+            <Card
+              className={
+                importFocus === 'snapshot'
+                  ? 'border-[var(--accent-primary)]/50 ring-1 ring-[var(--accent-primary)]/20'
+                  : undefined
+              }
+            >
               <CardHeader>
                 <div>
                   <CardTitle className="text-base">{t('mig.import.snapTitle')}</CardTitle>
@@ -751,6 +821,33 @@ export function MigrationPage() {
             </div>
           </div>
 
+          {/* Zero-FOFA Stealth Prefix vs Opt-In Bridge Compatibility Tips */}
+          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-4 shadow-[var(--shadow-card)]">
+            <div className="mb-3 text-xs font-semibold text-[var(--ink-primary)]">
+              {t('mig.compat.title')}
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t('mig.compat.nativeTitle')}</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  {t('mig.compat.nativeDesc')}
+                </p>
+              </div>
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t('mig.compat.bridgeTitle')}</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  {t('mig.compat.bridgeDesc')}
+                </p>
+              </div>
+            </div>
+          </div>
+
           <Card>
             <CardContent className="flex flex-wrap items-end justify-between gap-4 pt-5">
               <div className="flex flex-wrap items-end gap-3">
@@ -829,12 +926,26 @@ export function MigrationPage() {
                         variant="ghost"
                         onClick={async () => {
                           if (await copyToClipboard(entry.content)) {
+                            setCopiedFleetNodeId(entry.node_id);
                             toast.success(t('mig.fleet.toastCopied'));
+                            window.setTimeout(() => {
+                              setCopiedFleetNodeId((cur) =>
+                                cur === entry.node_id ? null : cur,
+                              );
+                            }, 1600);
                           }
                         }}
-                        leftIcon={<Copy className="h-3.5 w-3.5" />}
+                        leftIcon={
+                          copiedFleetNodeId === entry.node_id ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )
+                        }
                       >
-                        {t('common.copy')}
+                        {copiedFleetNodeId === entry.node_id
+                          ? t('nodes.configModal.copiedBtn')
+                          : t('common.copy')}
                       </Button>
                       <Button
                         size="sm"

@@ -125,12 +125,18 @@ func (d *CoinPaymentsDriver) VerifyNotify(_ context.Context, cfg map[string]any,
 		if tradeNo == "" {
 			return nil, fmt.Errorf("%w: missing invoice", ErrInvalidNotify)
 		}
+		paidCents, ok := parseMajorAmountToCents(params["amount1"])
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid amount1 %q", ErrInvalidNotify, params["amount1"])
+		}
 		return &NotifyResult{
-			TradeNo:        tradeNo,
-			CallbackNo:     txnID,
-			Pending:        false,
-			AckBody:        "IPN OK",
-			AckContentType: "text/plain",
+			TradeNo:         tradeNo,
+			CallbackNo:      txnID,
+			PaidAmountCents: paidCents,
+			Currency:        strings.ToUpper(strings.TrimSpace(params["currency1"])),
+			Pending:         false,
+			AckBody:         "IPN OK",
+			AckContentType:  "text/plain",
 		}, nil
 	}
 

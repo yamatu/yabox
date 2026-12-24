@@ -190,13 +190,22 @@ func (d *AlipayF2FDriver) VerifyNotify(_ context.Context, cfg map[string]any, re
 	if outTradeNo == "" {
 		return nil, fmt.Errorf("%w: missing out_trade_no", ErrInvalidNotify)
 	}
+	amtRaw := strings.TrimSpace(params["total_amount"])
+	if amtRaw == "" {
+		amtRaw = strings.TrimSpace(params["receipt_amount"])
+	}
+	paidCents, ok := parseMajorAmountToCents(amtRaw)
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid total_amount %q", ErrInvalidNotify, amtRaw)
+	}
 
 	return &NotifyResult{
-		TradeNo:        outTradeNo,
-		CallbackNo:     tradeNo,
-		Pending:        false,
-		AckBody:        "success",
-		AckContentType: "text/plain",
+		TradeNo:         outTradeNo,
+		CallbackNo:      tradeNo,
+		PaidAmountCents: paidCents,
+		Pending:         false,
+		AckBody:         "success",
+		AckContentType:  "text/plain",
 	}, nil
 }
 

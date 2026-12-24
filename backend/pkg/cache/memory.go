@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"strconv"
@@ -170,6 +171,49 @@ func (m *MemoryStore) Get(_ context.Context, key string) (string, bool, error) {
 	val := e.str
 	m.mu.RUnlock()
 	return val, true, nil
+}
+
+// GetDel atomically retrieves and deletes key in a single lock acquisition so
+// single-use tokens can never be redeemed twice under concurrent requests.
+func (m *MemoryStore) GetDel(_ context.Context, key string) (string, bool, error) {
+	fk := m.k(key)
+	now := m.now()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.getEntryLocked(fk, now)
+	if !ok {
+		return "", false, nil
+	}
+	if e.kind != kindString {
+		return "", false, errors.New("cache: wrong type for key")
+	}
+	val := e.str
+	delete(m.entries, fk)
+	return val, true, nil
+}
+
+// CompareAndDel atomically verifies a string value in constant time and deletes key only on match.
+func (m *MemoryStore) CompareAndDel(_ context.Context, key, expected string) (bool, error) {
+	fk := m.k(key)
+	now := m.now()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.getEntryLocked(fk, now)
+	if !ok {
+		return false, nil
+	}
+	if e.kind != kindString {
+		return false, errors.New("cache: wrong type for key")
+	}
+	if len(e.str) != len(expected) || subtle.ConstantTimeCompare([]byte(e.str), []byte(expected)) != 1 {
+		return false, nil
+	}
+	delete(m.entries, fk)
+	return true, nil
 }
 
 func (m *MemoryStore) Set(_ context.Context, key string, value string, ttl time.Duration) error {

@@ -371,8 +371,14 @@ func (s *AuthService) SignUp(ctx context.Context, input SignUpInput) (*AuthResul
 			uid := codeRow.UserID
 			inviteUserID = &uid
 			if !s.settings.GetBool(ctx, "invite_never_expire", false) {
-				if err := tx.Model(&model.InviteCode{}).Where("id = ?", codeRow.ID).Update("status", model.InviteCodeUsed).Error; err != nil {
-					return err
+				res := tx.Model(&model.InviteCode{}).
+					Where("id = ? AND status = ?", codeRow.ID, model.InviteCodeUnused).
+					Update("status", model.InviteCodeUsed)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return ErrInvalidInput("Invalid or expired invite code")
 				}
 			}
 		}
@@ -564,6 +570,11 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email, redirect, baseUR
 		return ErrNotFound("Magic-link sign-in is not enabled")
 	}
 
+	safeRedirect, err := ValidateLocalRedirect(redirect)
+	if err != nil {
+		return ErrValidation("Invalid redirect URL", map[string]string{"redirect": err.Error()})
+	}
+
 	normEmail, err := crypto.NormalizeEmail(email)
 	if err != nil {
 		return ErrInvalidInput("Invalid email address")
@@ -597,26 +608,25 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email, redirect, baseUR
 	if s.settings != nil {
 		appURL = s.settings.GetString(ctx, "app_url", "")
 	}
-	link := buildExchangeURL(baseURL, appURL, code, redirect)
+	link := buildExchangeURL(baseURL, appURL, code, safeRedirect)
 	s.dispatchEmail(ctx, user.Email, "", MailTemplateMailLogin, map[string]any{
 		"link": link,
 	})
 	return nil
 }
 
-// ExchangeTempToken redeems a single-use TEMP_TOKEN code, checks !banned, and issues a session.
+// ExchangeTempToken atomically redeems a single-use TEMP_TOKEN code, checks !banned, and issues a session.
 func (s *AuthService) ExchangeTempToken(ctx context.Context, code, clientIP, userAgent string) (*AuthResult, error) {
 	trimmed := strings.TrimSpace(code)
 	if trimmed == "" || s.cache == nil {
 		return nil, ErrAuthFailed("Invalid or expired login token")
 	}
 	key := "TEMP_TOKEN_" + trimmed
-	rawUID, ok, err := s.cache.Get(ctx, key)
+	// Atomic single-use consume (prevents TOCTOU concurrent double-redemption).
+	rawUID, ok, err := s.cache.GetDel(ctx, key)
 	if err != nil || !ok || rawUID == "" {
 		return nil, ErrAuthFailed("Invalid or expired login token")
 	}
-	// Single-use: consume immediately.
-	_ = s.cache.Del(ctx, key)
 
 	uid, err := strconv.ParseInt(strings.TrimSpace(rawUID), 10, 64)
 	if err != nil || uid <= 0 {
@@ -637,6 +647,11 @@ func (s *AuthService) ExchangeTempToken(ctx context.Context, code, clientIP, use
 // CreateQuickLoginURL creates a 60-second single-use handoff URL after verifying the user is not banned
 // and (when tokenID > 0) that the backing session token exists and is not expired.
 func (s *AuthService) CreateQuickLoginURL(ctx context.Context, userID int64, tokenID uint64, redirect, baseURL string) (*QuickLoginResult, error) {
+	safeRedirect, err := ValidateLocalRedirect(redirect)
+	if err != nil {
+		return nil, ErrValidation("Invalid redirect URL", map[string]string{"redirect": err.Error()})
+	}
+
 	var user model.User
 	if err := s.db.WithContext(ctx).First(&user, userID).Error; err != nil {
 		return nil, ErrNotFound("Account not found")
@@ -672,7 +687,7 @@ func (s *AuthService) CreateQuickLoginURL(ctx context.Context, userID int64, tok
 		appURL = s.settings.GetString(ctx, "app_url", "")
 	}
 	return &QuickLoginResult{
-		URL:       buildExchangeURL(baseURL, appURL, code, redirect),
+		URL:       buildExchangeURL(baseURL, appURL, code, safeRedirect),
 		ExpiresIn: int(quickLoginTTL.Seconds()),
 		Code:      code,
 	}, nil
@@ -936,8 +951,47 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, token, clientIP string)
 	return nil
 }
 
+// IsCaptchaEnabled reports whether CAPTCHA verification is enabled in system settings.
+func (s *AuthService) IsCaptchaEnabled(ctx context.Context) bool {
+	return s.isCaptchaEnabled(ctx)
+}
+
 func (s *AuthService) isCaptchaEnabled(ctx context.Context) bool {
 	return s.settings.GetBool(ctx, "captcha_enable", false) || s.settings.GetBool(ctx, "recaptcha_enable", false)
+}
+
+// ValidateLocalRedirect strictly validates that a redirect target is either empty or a
+// single-leading-slash relative path on the same origin. It rejects protocol-relative URLs
+// ("//evil.com"), backslash tricks ("/\evil.com"), absolute URLs ("https://evil.com"),
+// dangerous schemes ("javascript:"), and control/CRLF characters.
+func ValidateLocalRedirect(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > 1024 {
+		return "", errors.New("redirect path is too long")
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f || c == '\\' {
+			return "", errors.New("redirect path contains forbidden characters")
+		}
+	}
+	if !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/\\") {
+		return "", errors.New("redirect must be a single-leading-slash local path")
+	}
+	parsed, err := url.Parse(s)
+	if err != nil {
+		return "", errors.New("invalid redirect URL")
+	}
+	if parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" || parsed.User != nil {
+		return "", errors.New("external redirect URLs are not permitted")
+	}
+	if !strings.HasPrefix(parsed.Path, "/") || strings.HasPrefix(parsed.Path, "//") {
+		return "", errors.New("redirect must be a single-leading-slash local path")
+	}
+	return s, nil
 }
 
 func (s *AuthService) emailWhitelist(ctx context.Context) []string {
@@ -954,11 +1008,11 @@ func (s *AuthService) verifyAndConsumeOTP(ctx context.Context, normEmail, code s
 		return ErrOTPInvalid("Invalid or expired verification code")
 	}
 	key := "EMAIL_VERIFY_CODE_" + normEmail
-	stored, ok, err := s.cache.Get(ctx, key)
-	if err != nil || !ok || !crypto.ConstantTimeEqual(stored, trimmed) {
+	// Atomic constant-time compare-and-delete prevents concurrent OTP reuse races.
+	matched, err := s.cache.CompareAndDel(ctx, key, trimmed)
+	if err != nil || !matched {
 		return ErrOTPInvalid("Invalid or expired verification code")
 	}
-	_ = s.cache.Del(ctx, key)
 	return nil
 }
 
@@ -1032,8 +1086,8 @@ func buildExchangeURL(baseURL, appURL, code, redirect string) string {
 	}
 	q := url.Values{}
 	q.Set("code", code)
-	if strings.TrimSpace(redirect) != "" {
-		q.Set("redirect", strings.TrimSpace(redirect))
+	if safe, err := ValidateLocalRedirect(redirect); err == nil && safe != "" {
+		q.Set("redirect", safe)
 	}
 	return fmt.Sprintf("%s/auth/exchange?%s", base, q.Encode())
 }

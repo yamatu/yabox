@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Edit3, Layers, Plus, Route as RouteIcon, Trash2 } from 'lucide-react';
+import { Edit3, Info, Layers, Plus, Route as RouteIcon, Sparkles, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   createGroup,
@@ -38,6 +38,7 @@ export function GroupsRoutesPage() {
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<PermissionGroupDTO | null>(null);
   const [groupName, setGroupName] = useState('');
+  const [groupNameErr, setGroupNameErr] = useState('');
   const [deleteGroupTarget, setDeleteGroupTarget] = useState<PermissionGroupDTO | null>(null);
 
   // Routes modal
@@ -47,7 +48,45 @@ export function GroupsRoutesPage() {
   const [routeMatchText, setRouteMatchText] = useState('');
   const [routeAction, setRouteAction] = useState<RouteAction>('block');
   const [routeActionVal, setRouteActionVal] = useState('');
+  const [routeErrors, setRouteErrors] = useState<{
+    remarks?: string;
+    match?: string;
+    actionVal?: string;
+  }>({});
   const [deleteRouteTarget, setDeleteRouteTarget] = useState<RouteRuleDTO | null>(null);
+
+  const parsedMatchCount = useMemo(
+    () =>
+      routeMatchText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean).length,
+    [routeMatchText],
+  );
+
+  const openCreateGroup = () => {
+    setEditingGroup(null);
+    setGroupName('');
+    setGroupNameErr('');
+    setGroupModalOpen(true);
+  };
+
+  const openCreateRoute = () => {
+    setEditingRoute(null);
+    setRouteRemarks('');
+    setRouteMatchText('');
+    setRouteAction('block');
+    setRouteActionVal('');
+    setRouteErrors({});
+    setRouteModalOpen(true);
+  };
+
+  const actionHintMap: Record<RouteAction, string> = {
+    block: t('groupsRoutes.route.actionHint.block'),
+    direct: t('groupsRoutes.route.actionHint.direct'),
+    dns: t('groupsRoutes.route.actionHint.dns'),
+    proxy: t('groupsRoutes.route.actionHint.proxy'),
+  };
 
   const groupsQuery = useQuery({ queryKey: ['console', 'groups'], queryFn: getGroups });
   const routesQuery = useQuery({ queryKey: ['console', 'routes'], queryFn: getRoutes });
@@ -171,6 +210,7 @@ export function GroupsRoutesPage() {
             onClick={() => {
               setEditingGroup(g);
               setGroupName(g.name);
+              setGroupNameErr('');
               setGroupModalOpen(true);
             }}
             className="h-8 w-8"
@@ -258,6 +298,7 @@ export function GroupsRoutesPage() {
               setRouteMatchText((r.match ?? []).join('\n'));
               setRouteAction(r.action);
               setRouteActionVal(r.action_value ?? '');
+              setRouteErrors({});
               setRouteModalOpen(true);
             }}
             className="h-8 w-8"
@@ -287,11 +328,7 @@ export function GroupsRoutesPage() {
           tab === 'groups' ? (
             <Button
               size="sm"
-              onClick={() => {
-                setEditingGroup(null);
-                setGroupName('');
-                setGroupModalOpen(true);
-              }}
+              onClick={openCreateGroup}
               leftIcon={<Plus className="h-3.5 w-3.5" />}
             >
               {t('groupsRoutes.addGroup')}
@@ -299,14 +336,7 @@ export function GroupsRoutesPage() {
           ) : (
             <Button
               size="sm"
-              onClick={() => {
-                setEditingRoute(null);
-                setRouteRemarks('');
-                setRouteMatchText('');
-                setRouteAction('block');
-                setRouteActionVal('');
-                setRouteModalOpen(true);
-              }}
+              onClick={openCreateRoute}
               leftIcon={<Plus className="h-3.5 w-3.5" />}
             >
               {t('groupsRoutes.addRoute')}
@@ -336,25 +366,67 @@ export function GroupsRoutesPage() {
       />
 
       {tab === 'groups' ? (
-        <DataTable
-          data={groupsQuery.data ?? []}
-          columns={groupColumns}
-          rowKey={(g) => g.id}
-          loading={groupsQuery.isLoading}
-          searchable
-          searchPlaceholder={t('groupsRoutes.group.searchPlaceholder')}
-          emptyTitle={t('groupsRoutes.group.empty')}
-        />
+        <div className="space-y-4">
+          <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] px-4 py-3 text-xs leading-relaxed text-[var(--ink-secondary)] shadow-[var(--shadow-card)]">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
+            <span>{t('groupsRoutes.group.guide')}</span>
+          </div>
+          <DataTable
+            data={groupsQuery.data ?? []}
+            columns={groupColumns}
+            rowKey={(g) => g.id}
+            loading={groupsQuery.isLoading}
+            searchable
+            searchPlaceholder={t('groupsRoutes.group.searchPlaceholder')}
+            emptyTitle={t('groupsRoutes.group.empty')}
+            emptyDescription={t('groupsRoutes.group.emptyDesc')}
+            emptyAction={
+              <Button size="sm" onClick={openCreateGroup} leftIcon={<Plus className="h-3.5 w-3.5" />}>
+                {t('groupsRoutes.addGroup')}
+              </Button>
+            }
+          />
+        </div>
       ) : (
-        <DataTable
-          data={routesQuery.data ?? []}
-          columns={routeColumns}
-          rowKey={(r) => r.id}
-          loading={routesQuery.isLoading}
-          searchable
-          searchPlaceholder={t('groupsRoutes.route.searchPlaceholder')}
-          emptyTitle={t('groupsRoutes.route.empty')}
-        />
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-4 shadow-[var(--shadow-card)] md:grid-cols-2 xl:grid-cols-4">
+            {(
+              [
+                ['block', 'danger'],
+                ['direct', 'success'],
+                ['dns', 'info'],
+                ['proxy', 'primary'],
+              ] as const
+            ).map(([act, badgeVariant]) => (
+              <div
+                key={act}
+                className="space-y-1.5 rounded-lg border border-[var(--border-default)]/75 bg-[var(--surface-subtle)]/35 p-3"
+              >
+                <Badge variant={badgeVariant} size="sm">
+                  {getRouteActionBadgeLabel(t, act)}
+                </Badge>
+                <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  {actionHintMap[act]}
+                </p>
+              </div>
+            ))}
+          </div>
+          <DataTable
+            data={routesQuery.data ?? []}
+            columns={routeColumns}
+            rowKey={(r) => r.id}
+            loading={routesQuery.isLoading}
+            searchable
+            searchPlaceholder={t('groupsRoutes.route.searchPlaceholder')}
+            emptyTitle={t('groupsRoutes.route.empty')}
+            emptyDescription={t('groupsRoutes.route.emptyDesc')}
+            emptyAction={
+              <Button size="sm" onClick={openCreateRoute} leftIcon={<Plus className="h-3.5 w-3.5" />}>
+                {t('groupsRoutes.addRoute')}
+              </Button>
+            }
+          />
+        </div>
       )}
 
       {/* Group Modal */}
@@ -376,9 +448,10 @@ export function GroupsRoutesPage() {
               loading={saveGroupMut.isPending}
               onClick={() => {
                 if (groupName.trim().length < 2) {
-                  toast.error(t('groupsRoutes.group.nameMinErr'));
+                  setGroupNameErr(t('groupsRoutes.group.nameMinErr'));
                   return;
                 }
+                setGroupNameErr('');
                 saveGroupMut.mutate();
               }}
             >
@@ -391,7 +464,22 @@ export function GroupsRoutesPage() {
           label={t('groupsRoutes.group.nameLabel')}
           required
           value={groupName}
-          onChange={(e) => setGroupName(e.target.value)}
+          error={groupNameErr}
+          onChange={(e) => {
+            setGroupName(e.target.value);
+            if (groupNameErr) setGroupNameErr('');
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !saveGroupMut.isPending) {
+              e.preventDefault();
+              if (groupName.trim().length < 2) {
+                setGroupNameErr(t('groupsRoutes.group.nameMinErr'));
+                return;
+              }
+              setGroupNameErr('');
+              saveGroupMut.mutate();
+            }
+          }}
           placeholder={t('groupsRoutes.group.namePlaceholder')}
         />
       </Modal>
@@ -414,10 +502,17 @@ export function GroupsRoutesPage() {
             <Button
               loading={saveRouteMut.isPending}
               onClick={() => {
-                if (!routeRemarks.trim() || !routeMatchText.trim()) {
-                  toast.error(t('groupsRoutes.route.requiredErr'));
+                const errs: { remarks?: string; match?: string; actionVal?: string } = {};
+                if (!routeRemarks.trim()) errs.remarks = t('groupsRoutes.route.remarksErr');
+                if (parsedMatchCount === 0) errs.match = t('groupsRoutes.route.matchErr');
+                if ((routeAction === 'dns' || routeAction === 'proxy') && !routeActionVal.trim()) {
+                  errs.actionVal = t('groupsRoutes.route.actionValErr');
+                }
+                if (Object.keys(errs).length > 0) {
+                  setRouteErrors(errs);
                   return;
                 }
+                setRouteErrors({});
                 saveRouteMut.mutate();
               }}
             >
@@ -431,29 +526,35 @@ export function GroupsRoutesPage() {
             label={t('groupsRoutes.route.remarksLabel')}
             required
             value={routeRemarks}
-            onChange={(e) => setRouteRemarks(e.target.value)}
+            error={routeErrors.remarks}
+            onChange={(e) => {
+              setRouteRemarks(e.target.value);
+              if (routeErrors.remarks) setRouteErrors((p) => ({ ...p, remarks: undefined }));
+            }}
             placeholder={t('groupsRoutes.route.remarksPlaceholder')}
           />
-          <Textarea
-            label={t('groupsRoutes.route.matchLabel')}
-            required
-            rows={6}
-            value={routeMatchText}
-            onChange={(e) => setRouteMatchText(e.target.value)}
-            placeholder={'example.com\n*.example.com\n10.0.0.0/8'}
-            className="font-mono text-xs"
-          />
-          <Select
-            label={t('groupsRoutes.route.actionLabel')}
-            value={routeAction}
-            onChange={(e) => setRouteAction(e.target.value as RouteAction)}
-            options={[
-              { value: 'block', label: t('groupsRoutes.route.action.block') },
-              { value: 'direct', label: t('groupsRoutes.route.action.direct') },
-              { value: 'dns', label: t('groupsRoutes.route.action.dns') },
-              { value: 'proxy', label: t('groupsRoutes.route.action.proxy') },
-            ]}
-          />
+
+          <div className="space-y-2">
+            <Select
+              label={t('groupsRoutes.route.actionLabel')}
+              value={routeAction}
+              onChange={(e) => {
+                setRouteAction(e.target.value as RouteAction);
+                setRouteErrors((p) => ({ ...p, actionVal: undefined }));
+              }}
+              options={[
+                { value: 'block', label: t('groupsRoutes.route.action.block') },
+                { value: 'direct', label: t('groupsRoutes.route.action.direct') },
+                { value: 'dns', label: t('groupsRoutes.route.action.dns') },
+                { value: 'proxy', label: t('groupsRoutes.route.action.proxy') },
+              ]}
+            />
+            <div className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/50 px-3 py-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+              <span>{actionHintMap[routeAction]}</span>
+            </div>
+          </div>
+
           {routeAction === 'dns' || routeAction === 'proxy' ? (
             <Input
               label={
@@ -461,11 +562,71 @@ export function GroupsRoutesPage() {
                   ? t('groupsRoutes.route.dnsValLabel')
                   : t('groupsRoutes.route.proxyValLabel')
               }
+              required
               value={routeActionVal}
-              onChange={(e) => setRouteActionVal(e.target.value)}
+              error={routeErrors.actionVal}
+              hint={
+                routeAction === 'dns'
+                  ? t('groupsRoutes.route.dnsValHint')
+                  : t('groupsRoutes.route.proxyValHint')
+              }
+              onChange={(e) => {
+                setRouteActionVal(e.target.value);
+                if (routeErrors.actionVal) setRouteErrors((p) => ({ ...p, actionVal: undefined }));
+              }}
               placeholder={routeAction === 'dns' ? '1.1.1.1' : 'warp-out'}
+              className="font-mono text-xs"
             />
           ) : null}
+
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="route-match-input"
+                className="text-[13px] font-medium text-[var(--ink-primary)]"
+              >
+                {t('groupsRoutes.route.matchLabel')}
+                <span className="ml-0.5 text-[var(--status-err)]">*</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRouteMatchText('ads.example.com\n*.tracker.example\ngeosite:category-ads-all');
+                    setRouteErrors((p) => ({ ...p, match: undefined }));
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--accent-primary)]/40 hover:text-[var(--accent-primary)] cursor-pointer"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  {t('groupsRoutes.route.presetAds')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRouteMatchText('10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\ngeoip:private');
+                    setRouteErrors((p) => ({ ...p, match: undefined }));
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--accent-primary)]/40 hover:text-[var(--accent-primary)] cursor-pointer"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  {t('groupsRoutes.route.presetLan')}
+                </button>
+              </div>
+            </div>
+            <Textarea
+              id="route-match-input"
+              rows={6}
+              value={routeMatchText}
+              error={routeErrors.match}
+              hint={t('groupsRoutes.route.matchHint', { count: parsedMatchCount })}
+              onChange={(e) => {
+                setRouteMatchText(e.target.value);
+                if (routeErrors.match) setRouteErrors((p) => ({ ...p, match: undefined }));
+              }}
+              placeholder={t('groupsRoutes.route.matchPlaceholder')}
+              className="font-mono text-xs"
+            />
+          </div>
         </div>
       </Modal>
 

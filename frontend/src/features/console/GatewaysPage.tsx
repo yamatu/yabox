@@ -4,11 +4,14 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Check,
   Copy,
   Edit3,
+  Info,
   Plus,
   Save,
   Trash2,
+  Webhook,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -73,6 +76,16 @@ export function GatewaysPage() {
   const [feeFixed, setFeeFixed] = useState('0');
   const [enable, setEnable] = useState(true);
   const [driverConfig, setDriverConfig] = useState<Record<string, unknown>>({});
+  const [nameError, setNameError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [copiedWebhookId, setCopiedWebhookId] = useState<number | 'modal' | null>(null);
+
+  const markWebhookCopied = (target: number | 'modal') => {
+    setCopiedWebhookId(target);
+    window.setTimeout(() => {
+      setCopiedWebhookId((cur) => (cur === target ? null : cur));
+    }, 1800);
+  };
 
   const gatewaysQuery = useQuery({
     queryKey: ['console', 'gateways'],
@@ -139,6 +152,8 @@ export function GatewaysPage() {
 
   const openModal = (gw: ConsoleGatewayDTO | null) => {
     setEditing(gw);
+    setNameError('');
+    setFieldErrors({});
     if (gw) {
       setName(gw.name);
       setDriver(gw.driver);
@@ -162,7 +177,32 @@ export function GatewaysPage() {
   };
 
   const handleSave = () => {
-    if (!name.trim() || !driver) {
+    let hasErr = false;
+    if (!name.trim()) {
+      setNameError(t('gateways.err.nameRequired'));
+      hasErr = true;
+    } else {
+      setNameError('');
+    }
+    if (!driver) {
+      toast.error(t('gateways.err.driverRequired'));
+      return;
+    }
+
+    const nextFieldErrors: Record<string, string> = {};
+    for (const field of schemaQuery.data ?? []) {
+      if (field.required && field.type !== 'switch') {
+        const raw = driverConfig[field.key];
+        if (raw === undefined || raw === null || String(raw).trim() === '') {
+          const copy = getSchemaFieldCopy(t, field.key, field.label, field.description);
+          nextFieldErrors[field.key] = t('gateways.err.fieldRequired', { field: copy.label });
+          hasErr = true;
+        }
+      }
+    }
+    setFieldErrors(nextFieldErrors);
+
+    if (hasErr) {
       toast.error(t('gateways.err.required'));
       return;
     }
@@ -261,19 +301,29 @@ export function GatewaysPage() {
     {
       key: 'notify_url',
       header: t('gateways.col.webhook'),
-      render: (g) => (
-        <button
-          type="button"
-          onClick={async () => {
-            if (await copyToClipboard(g.notify_url)) toast.success(t('gateways.toast.webhookCopied'));
-          }}
-          title={g.notify_url}
-          className="inline-flex max-w-[260px] items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/70 px-2.5 py-1 font-mono text-[11px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--accent-primary)] cursor-pointer"
-        >
-          <span className="truncate">{g.notify_url}</span>
-          <Copy className="h-3 w-3 shrink-0" />
-        </button>
-      ),
+      render: (g) => {
+        const isCopied = copiedWebhookId === g.id;
+        return (
+          <button
+            type="button"
+            onClick={async () => {
+              if (await copyToClipboard(g.notify_url)) {
+                markWebhookCopied(g.id);
+                toast.success(t('gateways.toast.webhookCopied'));
+              }
+            }}
+            title={g.notify_url}
+            className="inline-flex max-w-[270px] items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/70 px-2.5 py-1 font-mono text-[11px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-primary)]/40 hover:text-[var(--accent-primary)] cursor-pointer"
+          >
+            <span className="truncate">{g.notify_url}</span>
+            {isCopied ? (
+              <Check className="h-3 w-3 shrink-0 text-emerald-500" />
+            ) : (
+              <Copy className="h-3 w-3 shrink-0" />
+            )}
+          </button>
+        );
+      },
     },
     {
       key: 'actions',
@@ -351,6 +401,32 @@ export function GatewaysPage() {
         }
       />
 
+      {/* Step-by-step Callback URL Guide */}
+      <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-4 shadow-[var(--shadow-card)]">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ink-primary)]">
+          <Webhook className="h-4 w-4 text-[var(--accent-primary)]" />
+          <span>{t('gateways.guide.title')}</span>
+        </div>
+        <div className="mt-2.5 grid grid-cols-1 gap-2 text-xs text-[var(--ink-secondary)] md:grid-cols-2">
+          <div className="flex items-start gap-2 rounded-lg bg-[var(--surface-subtle)]/55 px-3 py-2">
+            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[10px] font-bold text-white">
+              1
+            </span>
+            <span>{t('gateways.guide.step1')}</span>
+          </div>
+          <div className="flex items-start gap-2 rounded-lg bg-[var(--surface-subtle)]/55 px-3 py-2">
+            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[10px] font-bold text-white">
+              2
+            </span>
+            <span>{t('gateways.guide.step2')}</span>
+          </div>
+        </div>
+        <div className="mt-2.5 flex items-start gap-2 text-xs leading-relaxed text-[var(--ink-muted)]">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+          <span>{t('gateways.guide.portNote')}</span>
+        </div>
+      </div>
+
       <DataTable
         data={sortMode ? ordered : (gatewaysQuery.data ?? [])}
         columns={columns}
@@ -360,6 +436,15 @@ export function GatewaysPage() {
         searchPlaceholder={t('gateways.searchPlaceholder')}
         emptyTitle={t('gateways.emptyTitle')}
         emptyDescription={t('gateways.emptyDesc')}
+        emptyAction={
+          <Button
+            size="sm"
+            onClick={() => openModal(null)}
+            leftIcon={<Plus className="h-3.5 w-3.5" />}
+          >
+            {t('gateways.addGateway')}
+          </Button>
+        }
       />
 
       {/* Gateway Create/Edit Modal with Localized Dynamic Driver Schema */}
@@ -384,12 +469,53 @@ export function GatewaysPage() {
         }
       >
         <div className="space-y-5">
+          {editing?.notify_url ? (
+            <div className="space-y-2 rounded-xl border border-[var(--accent-primary)]/25 bg-[var(--accent-soft)]/45 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-primary)]">
+                  <Webhook className="h-3.5 w-3.5" />
+                  {t('gateways.modal.webhookBoxTitle')}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={async () => {
+                    if (await copyToClipboard(editing.notify_url)) {
+                      markWebhookCopied('modal');
+                      toast.success(t('gateways.toast.webhookCopied'));
+                    }
+                  }}
+                  leftIcon={
+                    copiedWebhookId === 'modal' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )
+                  }
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {copiedWebhookId === 'modal' ? t('common.copied') : t('common.copy')}
+                </Button>
+              </div>
+              <code className="block break-all rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)]">
+                {editing.notify_url}
+              </code>
+              <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                {t('gateways.modal.webhookBoxHint')}
+              </p>
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Input
               label={t('gateways.modal.displayName')}
               required
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              error={nameError}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (nameError) setNameError('');
+              }}
               placeholder={t('gateways.modal.displayNamePlaceholder')}
             />
             <Select
@@ -398,6 +524,7 @@ export function GatewaysPage() {
               value={driver}
               onChange={(e) => {
                 setDriver(e.target.value);
+                setFieldErrors({});
                 if (!editing || e.target.value !== editing.driver) {
                   setDriverConfig({});
                 }
@@ -422,6 +549,7 @@ export function GatewaysPage() {
             <Input
               label={t('gateways.modal.notifyDomain')}
               value={notifyDomain}
+              hint={t('gateways.modal.notifyDomainHint')}
               onChange={(e) => setNotifyDomain(e.target.value)}
               placeholder={t('gateways.modal.notifyDomainPlaceholder')}
             />
@@ -444,10 +572,28 @@ export function GatewaysPage() {
             />
           </div>
 
+          {Number(feePercent) > 0 || Number(feeFixed) > 0 ? (
+            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/50 px-3 py-2 text-xs text-[var(--ink-secondary)] tabular-nums">
+              {t('gateways.modal.feePreview', {
+                currency,
+                fee: (100 * ((Number(feePercent) || 0) / 100) + (Number(feeFixed) || 0)).toFixed(2),
+              })}
+            </div>
+          ) : null}
+
           {/* Dynamic Driver Schema Form */}
           <div className="space-y-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/35 p-4">
-            <div className="text-sm font-semibold text-[var(--ink-primary)]">
-              {t('gateways.modal.driverConfigTitle', { driver: activeDriverLabel })}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                {t('gateways.modal.driverConfigTitle', { driver: activeDriverLabel })}
+              </div>
+              {(schemaQuery.data ?? []).filter((f) => f.required).length > 0 ? (
+                <Badge variant="neutral" size="sm" className="tabular-nums">
+                  {t('gateways.modal.requiredFieldsBadge', {
+                    count: (schemaQuery.data ?? []).filter((f) => f.required).length,
+                  })}
+                </Badge>
+              ) : null}
             </div>
             {schemaQuery.isLoading ? (
               <div className="flex h-20 items-center justify-center">
@@ -458,11 +604,21 @@ export function GatewaysPage() {
                 {t('gateways.modal.noDriverFields', { driver: activeDriverLabel })}
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-3">
+              <div className="grid grid-cols-1 gap-3.5">
                 {(schemaQuery.data ?? []).map((field) => {
                   const val = driverConfig[field.key];
                   const copy = getSchemaFieldCopy(t, field.key, field.label, field.description);
                   const fieldType = field.type as string;
+                  const fieldErr = fieldErrors[field.key];
+                  const clearFieldErr = () => {
+                    if (fieldErr) {
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next[field.key];
+                        return next;
+                      });
+                    }
+                  };
                   if (fieldType === 'switch') {
                     return (
                       <Switch
@@ -482,13 +638,15 @@ export function GatewaysPage() {
                         key={field.key}
                         label={copy.label}
                         required={field.required}
+                        error={fieldErr}
                         hint={copy.description}
                         placeholder={field.placeholder}
                         rows={4}
                         value={String(val ?? '')}
-                        onChange={(e) =>
-                          setDriverConfig((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          setDriverConfig((prev) => ({ ...prev, [field.key]: e.target.value }));
+                          clearFieldErr();
+                        }}
                         className="font-mono text-xs"
                       />
                     );
@@ -499,11 +657,13 @@ export function GatewaysPage() {
                         key={field.key}
                         label={copy.label}
                         required={field.required}
+                        error={fieldErr}
                         hint={copy.description}
                         value={String(val ?? '')}
-                        onChange={(e) =>
-                          setDriverConfig((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          setDriverConfig((prev) => ({ ...prev, [field.key]: e.target.value }));
+                          clearFieldErr();
+                        }}
                         options={field.options ?? []}
                       />
                     );
@@ -513,6 +673,7 @@ export function GatewaysPage() {
                       key={field.key}
                       label={copy.label}
                       required={field.required}
+                      error={fieldErr}
                       hint={copy.description}
                       placeholder={field.placeholder}
                       type={
@@ -523,13 +684,14 @@ export function GatewaysPage() {
                             : 'text'
                       }
                       value={String(val ?? '')}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setDriverConfig((prev) => ({
                           ...prev,
                           [field.key]:
                             fieldType === 'number' ? Number(e.target.value) : e.target.value,
-                        }))
-                      }
+                        }));
+                        clearFieldErr();
+                      }}
                     />
                   );
                 })}

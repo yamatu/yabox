@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Check,
   Code2,
   Copy,
   Download,
@@ -13,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -295,6 +297,15 @@ export function NodesPage() {
   const [configNode, setConfigNode] = useState<ConsoleNodeDTO | null>(null);
   const [configFormat, setConfigFormat] = useState<'v2bx' | 'xrayr' | 'edge-agent'>('v2bx');
   const [configMode, setConfigMode] = useState<'native' | 'bridge'>('native');
+  const [copiedCellKey, setCopiedCellKey] = useState<string | null>(null);
+  const [configCopied, setConfigCopied] = useState(false);
+
+  const markCellCopied = useCallback((key: string) => {
+    setCopiedCellKey(key);
+    window.setTimeout(() => {
+      setCopiedCellKey((cur) => (cur === key ? null : cur));
+    }, 1500);
+  }, []);
 
   const nodesQuery = useQuery({
     queryKey: ['console', 'nodes'],
@@ -483,12 +494,34 @@ export function NodesPage() {
       header: t('nodes.col.id'),
       headerClassName: 'px-2',
       className: 'px-2',
-      render: (r) => (
-        <div className="font-mono text-xs tabular-nums whitespace-nowrap">
-          <div className="font-semibold text-[var(--ink-primary)]">#{r.id}</div>
-          {r.code ? <div className="text-[10px] text-[var(--ink-muted)]">{r.code}</div> : null}
-        </div>
-      ),
+      render: (r) => {
+        const idCopyKey = `id-${r.id}`;
+        const isCopied = copiedCellKey === idCopyKey;
+        return (
+          <div className="font-mono text-xs tabular-nums whitespace-nowrap">
+            <button
+              type="button"
+              title={t('nodes.copyIdTitle', { id: r.id })}
+              onClick={async () => {
+                const ok = await copyToClipboard(String(r.id));
+                if (ok) {
+                  markCellCopied(idCopyKey);
+                  toast.success(t('nodes.toast.idCopied', { id: r.id }));
+                }
+              }}
+              className="group/id inline-flex items-center gap-1 rounded px-1 -mx-1 py-0.5 font-semibold text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--accent-primary)] cursor-pointer"
+            >
+              <span>#{r.id}</span>
+              {isCopied ? (
+                <Check className="h-3 w-3 text-emerald-500" />
+              ) : (
+                <Copy className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/id:opacity-75 focus-visible:opacity-100" />
+              )}
+            </button>
+            {r.code ? <div className="text-[10px] text-[var(--ink-muted)]">{r.code}</div> : null}
+          </div>
+        );
+      },
     },
     {
       key: 'show',
@@ -534,7 +567,7 @@ export function NodesPage() {
         const extraTagsCount = Math.max(0, r.tags.length - visibleTags.length);
 
         return (
-          <div className="min-w-[220px] max-w-[260px] 2xl:max-w-[300px]">
+          <div className="min-w-[208px] max-w-[260px] 2xl:max-w-[300px]">
             <div className="flex min-w-0 items-center gap-2">
               <span
                 className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-white"
@@ -599,18 +632,29 @@ export function NodesPage() {
         const hostLabel = r.machine_id
           ? hostMap.get(r.machine_id) ?? t('nodes.hostLabel', { id: r.machine_id })
           : t('nodes.standalone');
+        const addr = `${r.host}:${r.port}`;
+        const addrCopyKey = `addr-${r.id}`;
+        const isAddrCopied = copiedCellKey === addrCopyKey;
         return (
           <div className="max-w-[165px] 2xl:max-w-[205px] space-y-1 tabular-nums">
             <button
               type="button"
-              title={`${r.host}:${r.port}`}
+              title={t('nodes.copyAddrTitle', { addr })}
               onClick={async () => {
-                const ok = await copyToClipboard(`${r.host}:${r.port}`);
-                if (ok) toast.success(t('nodes.toast.addrCopied'));
+                const ok = await copyToClipboard(addr);
+                if (ok) {
+                  markCellCopied(addrCopyKey);
+                  toast.success(t('nodes.toast.addrCopied', { addr }));
+                }
               }}
-              className="block max-w-full truncate font-mono text-xs text-[var(--ink-primary)] transition-colors hover:text-[var(--accent-primary)] cursor-pointer"
+              className="group/addr inline-flex max-w-full items-center gap-1 rounded px-1 -mx-1 py-0.5 font-mono text-xs text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--accent-primary)] cursor-pointer"
             >
-              {r.host}:{r.port}
+              <span className="truncate">{addr}</span>
+              {isAddrCopied ? (
+                <Check className="h-3 w-3 shrink-0 text-emerald-500" />
+              ) : (
+                <Copy className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover/addr:opacity-75 focus-visible:opacity-100" />
+              )}
             </button>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
               <Badge
@@ -891,6 +935,20 @@ export function NodesPage() {
         searchPlaceholder={t('nodes.searchPlaceholder')}
         emptyTitle={t('nodes.emptyTitle')}
         emptyDescription={t('nodes.emptyDesc')}
+        emptyAction={
+          !search && !typeFilter && !groupFilter && !hostFilter ? (
+            <Button
+              size="sm"
+              onClick={() => {
+                setEditingNode(null);
+                setDrawerOpen(true);
+              }}
+              leftIcon={<Plus className="h-3.5 w-3.5" />}
+            >
+              {t('nodes.addNode')}
+            </Button>
+          ) : undefined
+        }
         toolbar={
           !sortMode ? (
             <>
@@ -950,79 +1008,176 @@ export function NodesPage() {
       />
 
       {/* Quick Node Config Generator Modal */}
-      <Modal
-        open={Boolean(configNode)}
-        onClose={() => setConfigNode(null)}
-        title={
-          configNode
-            ? t('nodes.configModal.title', { name: configNode.name })
-            : t('nodes.configModal.titleEmpty')
-        }
-        description={t('nodes.configModal.desc')}
-        size="lg"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setConfigNode(null)}>
-              {t('common.close')}
-            </Button>
-            <Button
-              variant="outline"
-              disabled={!agentConfigQuery.data}
-              onClick={async () => {
-                if (!agentConfigQuery.data) return;
-                const ok = await copyToClipboard(agentConfigQuery.data.content);
-                if (ok) toast.success(t('nodes.toast.configCopied'));
-              }}
-              leftIcon={<Copy className="h-3.5 w-3.5" />}
-            >
-              {t('nodes.configModal.copy')}
-            </Button>
-            <Button
-              disabled={!agentConfigQuery.data}
-              onClick={() => {
-                if (!agentConfigQuery.data) return;
-                downloadTextFile(agentConfigQuery.data.filename, agentConfigQuery.data.content);
-              }}
-              leftIcon={<Download className="h-3.5 w-3.5" />}
-            >
-              {t('common.download')}
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Select
-              label={t('nodes.configModal.format')}
-              value={configFormat}
-              onChange={(e) => setConfigFormat(e.target.value as 'v2bx' | 'xrayr' | 'edge-agent')}
-              options={[
-                { value: 'v2bx', label: 'V2bX (JSON)' },
-                { value: 'xrayr', label: 'XrayR (YAML)' },
-                { value: 'edge-agent', label: 'Edge Agent (YAML)' },
-              ]}
-            />
-            <Select
-              label={t('nodes.configModal.mode')}
-              value={configMode}
-              onChange={(e) => setConfigMode(e.target.value as 'native' | 'bridge')}
-              options={[
-                { value: 'native', label: t('nodes.configModal.modeNative') },
-                { value: 'bridge', label: t('nodes.configModal.modeBridge') },
-              ]}
-            />
-          </div>
-          {agentConfigQuery.isLoading ? (
-            <div className="flex h-48 items-center justify-center">
-              <Spinner size="lg" className="text-[var(--accent-primary)]" />
+      {(() => {
+        const configExt = configFormat === 'v2bx' ? '.json' : '.yaml';
+        const configFilename =
+          agentConfigQuery.data?.filename ||
+          (configFormat === 'v2bx' ? 'config.json' : 'config.yaml');
+        const configMime =
+          configFormat === 'v2bx'
+            ? 'application/json;charset=utf-8'
+            : 'application/x-yaml;charset=utf-8';
+        return (
+          <Modal
+            open={Boolean(configNode)}
+            onClose={() => {
+              setConfigNode(null);
+              setConfigCopied(false);
+            }}
+            title={
+              configNode
+                ? t('nodes.configModal.title', { name: configNode.name })
+                : t('nodes.configModal.titleEmpty')
+            }
+            description={t('nodes.configModal.desc')}
+            size="lg"
+            footer={
+              <>
+                <Button variant="outline" onClick={() => setConfigNode(null)}>
+                  {t('common.close')}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={!agentConfigQuery.data}
+                  onClick={async () => {
+                    if (!agentConfigQuery.data) return;
+                    const ok = await copyToClipboard(agentConfigQuery.data.content);
+                    if (ok) {
+                      setConfigCopied(true);
+                      toast.success(t('nodes.toast.configCopied'));
+                      window.setTimeout(() => setConfigCopied(false), 1800);
+                    }
+                  }}
+                  leftIcon={
+                    configCopied ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )
+                  }
+                >
+                  {configCopied ? t('nodes.configModal.copiedBtn') : t('nodes.configModal.copy')}
+                </Button>
+                <Button
+                  disabled={!agentConfigQuery.data}
+                  onClick={() => {
+                    if (!agentConfigQuery.data) return;
+                    downloadTextFile(configFilename, agentConfigQuery.data.content, configMime);
+                  }}
+                  leftIcon={<Download className="h-3.5 w-3.5" />}
+                >
+                  {t('nodes.configModal.downloadExt', { ext: configExt })}
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-4">
+              {/* 3-Step Quick-Guide Callout */}
+              <div className="rounded-xl border border-[var(--accent-primary)]/25 bg-[var(--accent-soft)]/50 p-3.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-primary)]">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{t('nodes.configModal.guideTitle')}</span>
+                </div>
+                <ol className="mt-2 grid grid-cols-1 gap-2 text-xs leading-relaxed text-[var(--ink-secondary)] sm:grid-cols-3">
+                  <li className="flex items-start gap-2 rounded-lg bg-[var(--surface-card)]/85 px-2.5 py-2 border border-[var(--border-default)]/70">
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[10px] font-bold text-white">
+                      1
+                    </span>
+                    <span>{t('nodes.configModal.step1')}</span>
+                  </li>
+                  <li className="flex items-start gap-2 rounded-lg bg-[var(--surface-card)]/85 px-2.5 py-2 border border-[var(--border-default)]/70">
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[10px] font-bold text-white">
+                      2
+                    </span>
+                    <span>
+                      {configFormat === 'v2bx'
+                        ? t('nodes.configModal.step2V2bx')
+                        : t('nodes.configModal.step2Other', { file: configFilename })}
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2 rounded-lg bg-[var(--surface-card)]/85 px-2.5 py-2 border border-[var(--border-default)]/70">
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[10px] font-bold text-white">
+                      3
+                    </span>
+                    <span>
+                      {configFormat === 'v2bx'
+                        ? t('nodes.configModal.step3V2bx')
+                        : t('nodes.configModal.step3Other')}
+                    </span>
+                  </li>
+                </ol>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Select
+                  label={t('nodes.configModal.format')}
+                  value={configFormat}
+                  onChange={(e) =>
+                    setConfigFormat(e.target.value as 'v2bx' | 'xrayr' | 'edge-agent')
+                  }
+                  options={[
+                    { value: 'v2bx', label: 'V2bX (JSON)' },
+                    { value: 'xrayr', label: 'XrayR (YAML)' },
+                    { value: 'edge-agent', label: 'Edge Agent (YAML)' },
+                  ]}
+                />
+                <Select
+                  label={t('nodes.configModal.mode')}
+                  value={configMode}
+                  onChange={(e) => setConfigMode(e.target.value as 'native' | 'bridge')}
+                  options={[
+                    { value: 'native', label: t('nodes.configModal.modeNative') },
+                    { value: 'bridge', label: t('nodes.configModal.modeBridge') },
+                  ]}
+                />
+              </div>
+
+              {configNode ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/50 px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 font-mono">
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase text-white"
+                      style={{ backgroundColor: getProtocolColor(configNode.type) }}
+                    >
+                      {configNode.type}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (await copyToClipboard(String(configNode.id))) {
+                          toast.success(t('nodes.toast.idCopied', { id: configNode.id }));
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 font-semibold text-[var(--ink-primary)] hover:text-[var(--accent-primary)] cursor-pointer"
+                      title={t('nodes.copyIdTitle', { id: configNode.id })}
+                    >
+                      NodeID: #{configNode.id}
+                      <Copy className="h-3 w-3 opacity-65" />
+                    </button>
+                    <span className="text-[var(--ink-muted)]">·</span>
+                    <span className="text-[var(--ink-secondary)]">
+                      {configNode.host}:{configNode.port}
+                    </span>
+                  </div>
+                  <Badge variant="neutral" size="sm" className="font-mono">
+                    {configFilename}
+                  </Badge>
+                </div>
+              ) : null}
+
+              {agentConfigQuery.isLoading ? (
+                <div className="flex h-48 items-center justify-center">
+                  <Spinner size="lg" className="text-[var(--accent-primary)]" />
+                </div>
+              ) : (
+                <pre className="max-h-96 overflow-auto rounded-xl border border-[var(--border-default)] bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
+                  {agentConfigQuery.data?.content || t('nodes.configModal.empty')}
+                </pre>
+              )}
             </div>
-          ) : (
-            <pre className="max-h-96 overflow-auto rounded-xl border border-[var(--border-default)] bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
-              {agentConfigQuery.data?.content || t('nodes.configModal.empty')}
-            </pre>
-          )}
-        </div>
-      </Modal>
+          </Modal>
+        );
+      })()}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

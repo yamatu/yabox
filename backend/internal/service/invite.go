@@ -167,6 +167,7 @@ func (s *InviteService) GetLedger(ctx context.Context, userID int64, page, perPa
 }
 
 // TransferToBalance atomically transfers amountCents from commission_balance to balance.
+// Uses a conditional SQL update so concurrent requests cannot double-spend even on SQLite.
 func (s *InviteService) TransferToBalance(ctx context.Context, userID int64, amountCents int64) (*WalletBalancesDTO, error) {
 	if amountCents < 1 {
 		return nil, ErrValidation("Transfer amount must be at least 1 cent", map[string]string{"amount_cents": "must be >= 1"})
@@ -174,26 +175,31 @@ func (s *InviteService) TransferToBalance(ctx context.Context, userID int64, amo
 
 	var res WalletBalancesDTO
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var user model.User
-		if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+		upd := tx.Model(&model.User{}).
+			Where("id = ? AND commission_balance >= ?", userID, amountCents).
+			Updates(map[string]any{
+				"balance":            gorm.Expr("balance + ?", amountCents),
+				"commission_balance": gorm.Expr("commission_balance - ?", amountCents),
+				"updated_at":         time.Now().Unix(),
+			})
+		if upd.Error != nil {
+			return upd.Error
+		}
+		if upd.RowsAffected == 0 {
+			var cnt int64
+			if err := tx.Model(&model.User{}).Where("id = ?", userID).Count(&cnt).Error; err != nil {
+				return err
+			}
+			if cnt == 0 {
 				return ErrNotFound("User not found")
 			}
-			return err
-		}
-		if user.CommissionBalance < amountCents {
 			return ErrInsufficientBalance("Insufficient commission balance")
 		}
-		nextComm := user.CommissionBalance - amountCents
-		nextBal := user.Balance + amountCents
-		if err := tx.Model(&model.User{}).Where("id = ?", user.ID).Updates(map[string]any{
-			"balance":            nextBal,
-			"commission_balance": nextComm,
-			"updated_at":         time.Now().Unix(),
-		}).Error; err != nil {
+		var updated model.User
+		if err := tx.Select("balance, commission_balance").First(&updated, userID).Error; err != nil {
 			return err
 		}
-		res = WalletBalancesDTO{Balance: nextBal, CommissionBalance: nextComm}
+		res = WalletBalancesDTO{Balance: updated.Balance, CommissionBalance: updated.CommissionBalance}
 		return nil
 	})
 	if err != nil {

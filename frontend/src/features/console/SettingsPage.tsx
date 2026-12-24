@@ -2,16 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Bell,
   Check,
   Code2,
+  Compass,
+  Copy,
   Globe,
+  Info,
   Mail,
   RotateCcw,
   Save,
   Send,
   Server,
   Shield,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Users,
@@ -49,6 +54,7 @@ import {
   Switch,
   Tabs,
   Textarea,
+  copyToClipboard,
 } from '@/components/ui';
 import type { SubscribeTemplateClient, SystemSettingsMap } from '@/types/console';
 import { ConsolePageHeader, generateRandomAlphaNum, showErrorToast } from './shared';
@@ -104,6 +110,136 @@ const SUB_CLIENTS: Array<{ key: SubscribeTemplateClient; label: string; format: 
   { key: 'surfboard', label: 'Surfboard', format: 'INI' },
 ];
 
+const SECTION_KEY_MAP: Partial<Record<SettingsSection, string[]>> = {
+  site: [
+    'app_name',
+    'app_description',
+    'app_url',
+    'logo',
+    'subscribe_url',
+    'tos_url',
+    'currency',
+    'currency_symbol',
+    'try_out_plan_id',
+    'try_out_hour',
+    'force_https',
+    'stop_register',
+    'ticket_must_wait_reply',
+  ],
+  subscribe: [
+    'reset_traffic_method',
+    'subscribe_path',
+    'new_order_event_id',
+    'renew_order_event_id',
+    'change_order_event_id',
+    'plan_change_enable',
+    'surplus_enable',
+    'show_info_to_server_enable',
+    'show_protocol_to_server_enable',
+  ],
+  invite: [
+    'invite_commission',
+    'invite_gen_limit',
+    'commission_withdraw_limit',
+    'commission_withdraw_method',
+    'invite_force',
+    'invite_never_expire',
+    'commission_first_time_enable',
+    'commission_auto_check_enable',
+    'withdraw_close_enable',
+    'commission_distribution_enable',
+    'commission_distribution_l1',
+    'commission_distribution_l2',
+    'commission_distribution_l3',
+  ],
+  email: [
+    'email_host',
+    'email_port',
+    'email_username',
+    'email_password',
+    'email_encryption',
+    'email_template',
+    'email_from_address',
+    'email_from_name',
+  ],
+  notify: [
+    'remind_mail_enable',
+    'default_remind_expire',
+    'default_remind_traffic',
+    'mail_login_enable',
+  ],
+  telegram: [
+    'telegram_bot_token',
+    'telegram_webhook_url',
+    'telegram_discuss_link',
+    'telegram_bot_enable',
+    'telegram_login_enable',
+  ],
+  app: [
+    'windows_version',
+    'windows_download_url',
+    'macos_version',
+    'macos_download_url',
+    'android_version',
+    'android_download_url',
+    'frontend_custom_html',
+  ],
+  safe: [
+    'email_verify',
+    'email_gmail_limit_enable',
+    'safe_mode_enable',
+    'email_whitelist_enable',
+    'email_whitelist_suffix',
+    'captcha_enable',
+    'captcha_type',
+    'turnstile_site_key',
+    'turnstile_secret_key',
+    'recaptcha_v3_site_key',
+    'recaptcha_v3_secret_key',
+    'recaptcha_v3_score_threshold',
+    'recaptcha_site_key',
+    'recaptcha_key',
+    'register_limit_by_ip_enable',
+    'register_limit_count',
+    'register_limit_expire',
+    'password_limit_enable',
+    'password_limit_count',
+    'password_limit_expire',
+  ],
+  server: [
+    'server_token',
+    'device_limit_mode',
+    'server_pull_interval',
+    'server_push_interval',
+    'server_ws_enable',
+    'server_ws_url',
+    'stealth_decoy_mode',
+    'stealth_brand_title',
+    'stealth_hide_console_as_404',
+  ],
+};
+
+const TELEGRAM_WEBHOOK_PORTS = new Set(['', '80', '88', '443', '8443']);
+
+function extractNonTelegramPort(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.port && !TELEGRAM_WEBHOOK_PORTS.has(parsed.port)) {
+      return parsed.port;
+    }
+  } catch {
+    // ignore malformed URL while typing
+  }
+  return null;
+}
+
+function formatSavedClock(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 function strVal(map: SystemSettingsMap, key: string, fallback = ''): string {
   const v = map[key];
   if (v === null || v === undefined) return fallback;
@@ -137,7 +273,11 @@ export function SettingsPage() {
   const [draft, setDraft] = useState<SystemSettingsMap>({});
   const [dirtyKeys, setDirtyKeys] = useState<Set<string>>(new Set());
   const [autoSave, setAutoSave] = useState(true);
+  const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
+  const [tokenCopied, setTokenCopied] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedFeedbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPatchRef = useRef<SystemSettingsMap>({});
 
   // Test Mail dialog
@@ -221,6 +361,7 @@ export function SettingsPage() {
   useEffect(() => {
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
+      if (savedFeedbackRef.current) clearTimeout(savedFeedbackRef.current);
     };
   }, []);
 
@@ -228,6 +369,10 @@ export function SettingsPage() {
     mutationFn: saveSettings,
     onSuccess: (_res, vars) => {
       toast.success(t('settings.savedToast'));
+      setLastSavedAt(new Date());
+      setJustSaved(true);
+      if (savedFeedbackRef.current) clearTimeout(savedFeedbackRef.current);
+      savedFeedbackRef.current = setTimeout(() => setJustSaved(false), 4500);
       setDirtyKeys((prev) => {
         const next = new Set(prev);
         for (const k of Object.keys(vars)) next.delete(k);
@@ -347,10 +492,56 @@ export function SettingsPage() {
     saveSettingsMut.mutate(payload);
   };
 
+  const discardDirtySettings = () => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    pendingPatchRef.current = {};
+    if (settingsQuery.data) {
+      setDraft(settingsQuery.data);
+    }
+    setDirtyKeys(new Set());
+    toast.info(t('settings.discardedToast'));
+  };
+
+  const fillCurrentOrigin = () => {
+    if (typeof window === 'undefined' || !window.location?.origin) return;
+    const origin = window.location.origin.replace(/\/+$/, '');
+    updateField('app_url', origin);
+    toast.success(t('settings.site.appUrlFilled', { url: origin }));
+  };
+
   const coreSections = useMemo(() => SECTION_DEFS.filter((s) => s.group === 'core'), []);
   const templateSections = useMemo(() => SECTION_DEFS.filter((s) => s.group === 'templates'), []);
   const currentSectionMeta = SECTION_DEFS.find((s) => s.key === section) ?? SECTION_DEFS[0];
   const isSettingsForm = section !== 'mail-templates' && section !== 'sub-templates';
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
+      if (isSettingsForm) {
+        if (dirtyKeys.size > 0 && !saveSettingsMut.isPending) {
+          e.preventDefault();
+          flushDirtySettings();
+        }
+      } else if (section === 'mail-templates' && mailDirty && !saveMailTplMut.isPending) {
+        e.preventDefault();
+        saveMailTplMut.mutate();
+      } else if (section === 'sub-templates' && subDirty[activeSubClient] && !saveSubTplMut.isPending) {
+        e.preventDefault();
+        saveSubTplMut.mutate({
+          client: activeSubClient,
+          content: subDrafts[activeSubClient] ?? '',
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const nonTgPort = useMemo(
+    () => extractNonTelegramPort(strVal(draft, 'app_url')),
+    [draft],
+  );
+  const CurrentSectionIcon = currentSectionMeta.icon;
 
   const activeMailLabel = getMailTemplateLabel(t, activeMailTpl);
   const activeSubClientLabel =
@@ -362,50 +553,103 @@ export function SettingsPage() {
     Number(numVal(draft, 'commission_distribution_l3', 10));
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <ConsolePageHeader
         title={t('settings.title')}
         description={t('settings.description')}
-        actions={
-          isSettingsForm ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-3 py-1.5">
-                <Switch
-                  checked={autoSave}
-                  onChange={setAutoSave}
-                  label={t('settings.autoSave')}
-                  className="gap-2"
-                />
-                <span className="h-3.5 w-px bg-[var(--border-default)]" />
-                {saveSettingsMut.isPending ? (
-                  <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                    <Spinner size="xs" />
-                    {t('settings.saving')}
-                  </span>
-                ) : dirtyKeys.size > 0 ? (
-                  <Badge variant="warning" size="sm" className="tabular-nums">
-                    {t('settings.unsavedCount', { count: dirtyKeys.size })}
-                  </Badge>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
-                    <Check className="h-3.5 w-3.5" />
-                    {t('settings.allSaved')}
-                  </span>
-                )}
+        className="mb-1"
+      />
+
+      {/* Smooth Sticky Top Save Bar */}
+      {isSettingsForm ? (
+        <div
+          className={`sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 backdrop-blur-md transition-all duration-200 ${
+            dirtyKeys.size > 0
+              ? 'border-amber-500/45 bg-[var(--surface-card)]/95 shadow-[var(--shadow-elevated)]'
+              : 'border-[var(--border-default)] bg-[var(--surface-card)]/90 shadow-[var(--shadow-card)]'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+              <CurrentSectionIcon className="h-3.5 w-3.5" />
+            </span>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold text-[var(--ink-primary)]">
+                {t(currentSectionMeta.labelKey)}
               </div>
+              <div className="hidden text-[11px] text-[var(--ink-muted)] sm:block">
+                {t('settings.shortcutHint')}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/55 px-3 py-1.5">
+              <Switch
+                checked={autoSave}
+                onChange={setAutoSave}
+                label={t('settings.autoSave')}
+                className="gap-2"
+              />
+              <span className="h-3.5 w-px bg-[var(--border-default)]" />
+              {saveSettingsMut.isPending ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
+                  <Spinner size="xs" />
+                  {t('settings.saving')}
+                </span>
+              ) : dirtyKeys.size > 0 ? (
+                <Badge variant="warning" size="sm" dot className="tabular-nums">
+                  {t('settings.unsavedCount', { count: dirtyKeys.size })}
+                </Badge>
+              ) : justSaved && lastSavedAt ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-xs font-medium text-emerald-700 tabular-nums dark:text-emerald-400">
+                  <Check className="h-3.5 w-3.5" />
+                  {t('settings.justSavedAt', { time: formatSavedClock(lastSavedAt) })}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  <Check className="h-3.5 w-3.5" />
+                  {lastSavedAt
+                    ? t('settings.justSavedAt', { time: formatSavedClock(lastSavedAt) })
+                    : t('settings.allSaved')}
+                </span>
+              )}
+            </div>
+
+            {dirtyKeys.size > 0 ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={saveSettingsMut.isPending}
+                  onClick={discardDirtySettings}
+                  leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+                >
+                  {t('common.discard')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={saveSettingsMut.isPending}
+                  onClick={flushDirtySettings}
+                  leftIcon={<Save className="h-3.5 w-3.5" />}
+                >
+                  {t('common.saveNow')}
+                </Button>
+              </>
+            ) : (
               <Button
                 size="sm"
-                loading={saveSettingsMut.isPending}
-                disabled={dirtyKeys.size === 0}
-                onClick={flushDirtySettings}
-                leftIcon={<Save className="h-3.5 w-3.5" />}
+                variant="outline"
+                disabled
+                leftIcon={<Check className="h-3.5 w-3.5 text-emerald-500" />}
               >
-                {t('common.saveNow')}
+                {t('settings.justSaved')}
               </Button>
-            </div>
-          ) : null
-        }
-      />
+            )}
+          </div>
+        </div>
+      ) : null}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Minimalist Vertical Section Nav */}
@@ -418,7 +662,7 @@ export function SettingsPage() {
               options={SECTION_DEFS.map((s) => ({ value: s.key, label: t(s.labelKey) }))}
             />
           </div>
-          <nav className="hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-2 lg:sticky lg:top-20 lg:block">
+          <nav className="hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-2 shadow-[var(--shadow-card)] lg:sticky lg:top-32 lg:block">
             <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
               {t('settings.groupCore')}
             </div>
@@ -426,19 +670,29 @@ export function SettingsPage() {
               {coreSections.map((item) => {
                 const Icon = item.icon;
                 const active = section === item.key;
+                const sectionKeys = SECTION_KEY_MAP[item.key] ?? [];
+                const hasDirty = sectionKeys.some((k) => dirtyKeys.has(k));
                 return (
                   <button
                     key={item.key}
                     type="button"
                     onClick={() => setSection(item.key)}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors cursor-pointer ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors cursor-pointer ${
                       active
                         ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-primary)]'
                         : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{t(item.labelKey)}</span>
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{t(item.labelKey)}</span>
+                    </span>
+                    {hasDirty ? (
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                        title={t('common.modified')}
+                      />
+                    ) : null}
                   </button>
                 );
               })}
@@ -505,13 +759,37 @@ export function SettingsPage() {
                         onChange={(e) => updateField('app_description', e.target.value)}
                         placeholder={t('settings.site.appDescPlaceholder')}
                       />
-                      <Input
-                        label={t('settings.site.appUrl')}
-                        value={strVal(draft, 'app_url')}
-                        onChange={(e) => updateField('app_url', e.target.value)}
-                        placeholder={t('settings.site.appUrlPlaceholder')}
-                        hint={t('settings.site.appUrlHint')}
-                      />
+                      <div className="space-y-1.5 md:col-span-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label
+                            htmlFor="settings-app-url"
+                            className="text-[13px] font-medium text-[var(--ink-primary)]"
+                          >
+                            {t('settings.site.appUrl')}
+                          </label>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={fillCurrentOrigin}
+                            leftIcon={<Compass className="h-3.5 w-3.5" />}
+                            className="h-7 px-2.5 text-xs"
+                          >
+                            {t('settings.site.appUrlFillCurrent')}
+                          </Button>
+                        </div>
+                        <Input
+                          id="settings-app-url"
+                          value={strVal(draft, 'app_url')}
+                          onChange={(e) => updateField('app_url', e.target.value)}
+                          placeholder={t('settings.site.appUrlPlaceholder')}
+                          hint={t('settings.site.appUrlHint')}
+                          className="font-mono text-xs"
+                        />
+                        <div className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/55 px-3 py-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+                          <span>{t('settings.site.appUrlTgPortNote')}</span>
+                        </div>
+                      </div>
                       <Input
                         label={t('settings.site.logo')}
                         value={strVal(draft, 'logo')}
@@ -853,6 +1131,7 @@ export function SettingsPage() {
                         type="number"
                         value={numVal(draft, 'email_port', 587)}
                         onChange={(e) => updateField('email_port', Number(e.target.value))}
+                        hint={t('settings.email.portHint')}
                       />
                       <Input
                         label={t('settings.email.username')}
@@ -957,6 +1236,17 @@ export function SettingsPage() {
                     </Button>
                   </CardHeader>
                   <CardContent className="space-y-4">
+                    {nonTgPort && !strVal(draft, 'telegram_webhook_url').trim() ? (
+                      <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <div className="space-y-0.5">
+                          <div className="font-semibold">
+                            {t('settings.tg.portWarnTitle', { port: nonTgPort })}
+                          </div>
+                          <p>{t('settings.tg.portWarnDesc')}</p>
+                        </div>
+                      </div>
+                    ) : null}
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <Input
                         label={t('settings.tg.botToken')}
@@ -1082,6 +1372,7 @@ export function SettingsPage() {
                         checked={boolVal(draft, 'safe_mode_enable')}
                         onChange={(v) => updateField('safe_mode_enable', v)}
                         label={t('settings.safe.safeMode')}
+                        description={t('settings.safe.safeModeDesc')}
                       />
                       <Switch
                         checked={boolVal(draft, 'email_whitelist_enable')}
@@ -1261,16 +1552,39 @@ export function SettingsPage() {
                         label={t('settings.server.token')}
                         value={strVal(draft, 'server_token')}
                         onChange={(e) => updateField('server_token', e.target.value)}
-                        className="font-mono text-xs"
+                        hint={t('settings.server.tokenHint')}
+                        className="pr-28 font-mono text-xs"
                         rightAddon={
-                          <button
-                            type="button"
-                            onClick={() => updateField('server_token', generateRandomAlphaNum(28))}
-                            className="rounded px-1.5 py-0.5 text-xs font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
-                            title={t('settings.server.tokenGenTitle')}
-                          >
-                            {t('common.generate')}
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const val = strVal(draft, 'server_token');
+                                if (!val) return;
+                                if (await copyToClipboard(val)) {
+                                  setTokenCopied(true);
+                                  toast.success(t('settings.server.tokenCopied'));
+                                  setTimeout(() => setTokenCopied(false), 1800);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+                              title={t('common.copy')}
+                            >
+                              {tokenCopied ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateField('server_token', generateRandomAlphaNum(28))}
+                              className="rounded px-1.5 py-0.5 text-xs font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                              title={t('settings.server.tokenGenTitle')}
+                            >
+                              {t('common.generate')}
+                            </button>
+                          </div>
                         }
                       />
                       <Select
@@ -1288,6 +1602,7 @@ export function SettingsPage() {
                         min={10}
                         value={numVal(draft, 'server_pull_interval', 60)}
                         onChange={(e) => updateField('server_pull_interval', Number(e.target.value))}
+                        hint={t('settings.server.pullIntervalHint')}
                       />
                       <Input
                         label={t('settings.server.pushInterval')}
@@ -1295,6 +1610,7 @@ export function SettingsPage() {
                         min={10}
                         value={numVal(draft, 'server_push_interval', 60)}
                         onChange={(e) => updateField('server_push_interval', Number(e.target.value))}
+                        hint={t('settings.server.pushIntervalHint')}
                       />
                     </div>
 
@@ -1327,6 +1643,7 @@ export function SettingsPage() {
                           label={t('settings.server.decoyMode')}
                           value={strVal(draft, 'stealth_decoy_mode', 'none')}
                           onChange={(e) => updateField('stealth_decoy_mode', e.target.value)}
+                          hint={t('settings.server.decoyModeHint')}
                           options={[
                             { value: 'none', label: t('settings.server.decoyNone') },
                             { value: 'nginx404', label: t('settings.server.decoy404') },
@@ -1487,12 +1804,17 @@ export function SettingsPage() {
                             />
                           </div>
                           <div className="space-y-1.5">
-                            <div className="text-xs font-medium text-[var(--ink-secondary)]">
-                              {t('settings.mailTpl.livePreview')}
+                            <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ink-secondary)]">
+                              <span>{t('settings.mailTpl.livePreview')}</span>
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                <ShieldCheck className="h-3 w-3" />
+                                {t('settings.mailTpl.sandboxBadge')}
+                              </span>
                             </div>
                             <iframe
                               title={t('settings.mailTpl.livePreview')}
                               sandbox=""
+                              referrerPolicy="no-referrer"
                               srcDoc={mailContent}
                               className="h-[388px] w-full rounded-xl border border-[var(--border-default)] bg-white"
                             />

@@ -146,14 +146,29 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		}
 	}
 
-	// Build auth & node-auth middlewares.
+	// Build auth, node-auth, and rate-limiter middlewares.
 	authMW, _ := middleware.NewAuthMiddleware(deps.DB, cfg, responder)
 	nodeAuthMW, _ := middleware.NewNodeAuthMiddleware(deps.DB, cfg, settingLookup, responder)
+	rateLimiter := middleware.NewRateLimiter(deps.Cache)
 
 	// Mount JSON API routes under {api} (default /gw).
 	apiPrefix := strings.TrimRight(cfg.Routes.APIPrefix, "/")
 	if deps.Services != nil && apiPrefix != "" {
-		apiGroup := r.Group(apiPrefix)
+		consoleSeg := cfg.Routes.ConsolePrefix
+		if !strings.HasPrefix(consoleSeg, "/") {
+			consoleSeg = "/" + consoleSeg
+		}
+		migImportPath := apiPrefix + strings.TrimRight(consoleSeg, "/") + "/migration/import"
+		migArchivePath := apiPrefix + strings.TrimRight(consoleSeg, "/") + "/migration/archive-import"
+
+		apiGroup := r.Group(apiPrefix, middleware.RouteBodySizeLimit(
+			middleware.DefaultAPIBodyLimit,
+			middleware.MigrationArchiveBodyLimit,
+			func(c *gin.Context) bool {
+				p := c.Request.URL.Path
+				return p == migImportPath || p == migArchivePath
+			},
+		))
 
 		// Public endpoints: {api}/pub/*
 		pubHandler := NewPublicHandler(cfg, deps.Services)
@@ -162,19 +177,18 @@ func NewRouter(deps Dependencies) *gin.Engine {
 
 		// Session & auth endpoints: {api}/session/*
 		authHandler := NewAuthHandler(cfg, deps.Services, authMW)
+		authHandler.SetRateLimiter(rateLimiter)
 		authHandler.RegisterRoutes(apiGroup.Group("/session"))
 
 		// User Portal endpoints: {api}/me/* (requires authenticated non-banned user)
 		meGroup := apiGroup.Group("/me", authMW.UserAuth())
 		NewPortalAccountHandler(cfg, deps.Services).RegisterRoutes(meGroup)
-		NewPortalCommerceHandler(cfg, deps.Services).RegisterRoutes(meGroup)
+		portalCommerce := NewPortalCommerceHandler(cfg, deps.Services)
+		portalCommerce.SetRateLimiter(rateLimiter)
+		portalCommerce.RegisterRoutes(meGroup)
 		NewPortalSupportHandler(cfg, deps.Services, deps.ServerSvc, deps.DeviceSvc).RegisterRoutes(meGroup)
 
 		// Operator Console endpoints: {api}{console}/* (404-masked AdminAuth + AdminAudit)
-		consoleSeg := cfg.Routes.ConsolePrefix
-		if !strings.HasPrefix(consoleSeg, "/") {
-			consoleSeg = "/" + consoleSeg
-		}
 		consoleGroup := apiGroup.Group(consoleSeg, authMW.AdminAuth(), middleware.AdminAudit(deps.DB))
 		consoleSys := NewConsoleSystemHandler(
 			cfg, deps.DB, deps.Services, deps.ServerSvc, deps.SyncSvc,
@@ -206,14 +220,16 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	)
 	wsHandler := NewNodeWSHandler(cfg, nodeAuthMW, deps.SyncSvc, responder)
 	if nodePrefix := strings.TrimRight(cfg.Routes.NodePrefix, "/"); nodePrefix != "" && nodeAuthMW != nil {
-		nodeGroup := r.Group(nodePrefix)
+		nodeGroup := r.Group(nodePrefix, middleware.BodySizeLimit(middleware.NodeTelemetryBodyLimit))
 		nodeHandler.RegisterRoutes(nodeGroup)
 		wsHandler.RegisterRoutes(nodeGroup)
 	}
 
 	// Mount Payment & Telegram webhook endpoints under {hook} (default /cb).
 	if hookPrefix := strings.TrimRight(cfg.Routes.HookPrefix, "/"); hookPrefix != "" && deps.Services != nil {
-		NewWebhookHandler(cfg, deps.Services, responder).RegisterRoutes(r.Group(hookPrefix))
+		NewWebhookHandler(cfg, deps.Services, responder).RegisterRoutes(
+			r.Group(hookPrefix, middleware.BodySizeLimit(middleware.DefaultAPIBodyLimit)),
+		)
 	}
 
 	// Build Xboard V1 Client Compatibility Handler (mounted ONLY when routes.client_prefix != ""
@@ -221,11 +237,15 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	var clientV1Handler *ClientV1Handler
 	if deps.Services != nil && authMW != nil {
 		clientV1Handler = NewClientV1Handler(cfg, deps.Services, authMW, deps.ServerSvc, subHandler)
+		clientV1Handler.SetRateLimiter(rateLimiter)
 		if clientPrefix := strings.TrimRight(cfg.Routes.ClientPrefix, "/"); clientPrefix != "" {
-			clientV1Handler.RegisterRoutes(r.Group(clientPrefix), ClientV1MountOptions{
-				IncludeSubRoutes: true,
-				IsLegacyBridge:   false,
-			})
+			clientV1Handler.RegisterRoutes(
+				r.Group(clientPrefix, middleware.BodySizeLimit(middleware.DefaultAPIBodyLimit)),
+				ClientV1MountOptions{
+					IncludeSubRoutes: true,
+					IsLegacyBridge:   false,
+				},
+			)
 		}
 	}
 

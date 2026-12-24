@@ -3,11 +3,14 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   Gauge,
   HardDrive,
   Smartphone,
+  Sparkles,
   Tag,
+  Wallet,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -15,6 +18,7 @@ import { cn } from '@/lib/cn';
 import { useT } from '@/i18n';
 import { useSessionStore } from '@/stores/session';
 import {
+  cancelOrder,
   createOrder,
   getOrders,
   getPortalPlans,
@@ -30,6 +34,7 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   EmptyState,
   Input,
   MarkdownView,
@@ -49,6 +54,15 @@ import type {
   PlanFeatureItem,
   VoucherVerifyResponse,
 } from '@/types/portal';
+
+const PERIOD_MONTHS: Partial<Record<PeriodKey, number>> = {
+  monthly: 1,
+  quarterly: 3,
+  half_yearly: 6,
+  yearly: 12,
+  two_yearly: 24,
+  three_yearly: 36,
+};
 
 function parsePlanFeatures(content: string | null): PlanFeatureItem[] | null {
   if (!content) return null;
@@ -80,6 +94,8 @@ export function PlansPage() {
   const { planId } = useParams<{ planId?: string }>();
   const queryClient = useQueryClient();
   const bootstrap = useSessionStore((s) => s.bootstrap);
+  const profile = useSessionStore((s) => s.profile);
+  const refreshProfile = useSessionStore((s) => s.refreshProfile);
   const currencySymbol = bootstrap?.brand?.currency_symbol || '$';
 
   const [filterTab, setFilterTab] = useState<'all' | 'recurring' | 'onetime'>('all');
@@ -89,6 +105,8 @@ export function PlansPage() {
   const [appliedVoucher, setAppliedVoucher] = useState<VoucherVerifyResponse | null>(null);
   const [verifyingVoucher, setVerifyingVoucher] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [cancelPendingTarget, setCancelPendingTarget] = useState<string | null>(null);
+  const [cancellingPending, setCancellingPending] = useState(false);
 
   const plansQuery = useQuery({
     queryKey: ['portal', 'plans'],
@@ -107,7 +125,10 @@ export function PlansPage() {
 
   const plans = plansQuery.data ?? [];
   const access = accessQuery.data;
-  const hasPendingOrder = (pendingOrdersQuery.data?.items.length ?? 0) > 0;
+  const pendingOrders = pendingOrdersQuery.data?.items ?? [];
+  const latestPendingOrder = pendingOrders[0] ?? null;
+  const hasPendingOrder = pendingOrders.length > 0;
+  const walletBalanceCents = Math.max(0, profile?.balance ?? 0);
 
   const getAvailablePeriods = (plan: PlanDTO): PeriodKey[] =>
     ALL_PERIOD_KEYS.filter(
@@ -160,7 +181,9 @@ export function PlansPage() {
     return Math.min(subtotalCents, Math.round((subtotalCents * appliedVoucher.value) / 100));
   }, [appliedVoucher, subtotalCents]);
 
-  const finalTotalCents = Math.max(0, subtotalCents - discountCents);
+  const afterVoucherCents = Math.max(0, subtotalCents - discountCents);
+  const estimatedBalanceDeduction = Math.min(afterVoucherCents, walletBalanceCents);
+  const estimatedPayableCents = Math.max(0, afterVoucherCents - estimatedBalanceDeduction);
 
   const handleVerifyVoucher = async () => {
     if (!selectedPlan || !voucherInput.trim()) return;
@@ -201,6 +224,68 @@ export function PlansPage() {
     }
   };
 
+  const handleConfirmCancelOldOrder = async () => {
+    if (!cancelPendingTarget) return;
+    setCancellingPending(true);
+    try {
+      await cancelOrder(cancelPendingTarget);
+      toast.success(t('orders.cancelSuccess'));
+      setCancelPendingTarget(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['portal', 'orders'] }),
+        queryClient.invalidateQueries({ queryKey: ['portal', 'summary'] }),
+        refreshProfile(),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : t('common.errorGeneric'));
+    } finally {
+      setCancellingPending(false);
+    }
+  };
+
+  const renderPendingOrderBanner = (compact = false) => {
+    if (!latestPendingOrder) return null;
+    return (
+      <div
+        className={cn(
+          'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/25 bg-rose-500/[0.06] text-rose-700 dark:text-rose-300',
+          compact ? 'p-3.5 text-xs' : 'px-4 py-3.5 text-sm',
+        )}
+      >
+        <div className="flex min-w-0 items-start gap-2.5">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="min-w-0">
+            <div className="font-semibold">{t('plans.pendingOrderTitle')}</div>
+            <p className="mt-0.5 text-xs opacity-90">
+              {t('plans.pendingBannerDesc', {
+                tradeNo: latestPendingOrder.trade_no,
+                amount: formatCents(latestPendingOrder.total_amount, currencySymbol),
+              })}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to={`/orders/${encodeURIComponent(latestPendingOrder.trade_no)}`}
+            onClick={() => setSelectedPlan(null)}
+          >
+            <Button size="sm" variant="primary" rightIcon={<ArrowRight className="h-3.5 w-3.5" />}>
+              {t('plans.continuePayOrder')}
+            </Button>
+          </Link>
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-rose-500/35 text-rose-700 hover:bg-rose-500/10 dark:text-rose-300"
+            onClick={() => setCancelPendingTarget(latestPendingOrder.trade_no)}
+          >
+            {t('plans.cancelOldOrder')}
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
   if (plansQuery.isLoading) {
     return <PageLoader label={t('common.loading')} />;
   }
@@ -226,8 +311,20 @@ export function PlansPage() {
         />
       </div>
 
+      {/* Prominent Pending Order Guidance Banner */}
+      {hasPendingOrder ? renderPendingOrderBanner(false) : null}
+
       {filteredPlans.length === 0 ? (
-        <EmptyState title={t('plans.noPlans')} />
+        <EmptyState
+          title={t('plans.noPlans')}
+          action={
+            filterTab !== 'all' ? (
+              <Button variant="outline" size="sm" onClick={() => setFilterTab('all')}>
+                {t('plans.filterAll')}
+              </Button>
+            ) : undefined
+          }
+        />
       ) : (
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
           {filteredPlans.map((plan) => {
@@ -240,12 +337,23 @@ export function PlansPage() {
               plan.remaining_capacity <= 0;
             const isCurrent = access?.plan_id === plan.id;
 
+            // Compute best monthly equivalent savings if yearly or half_yearly exists alongside monthly
+            const monthlyCents = plan.prices?.monthly;
+            const yearlyCents = plan.prices?.yearly;
+            const yearlySavePct =
+              typeof monthlyCents === 'number' &&
+              monthlyCents > 0 &&
+              typeof yearlyCents === 'number' &&
+              yearlyCents > 0
+                ? Math.round((1 - yearlyCents / (monthlyCents * 12)) * 100)
+                : 0;
+
             return (
               <Card
                 key={plan.id}
                 className={cn(
-                  'flex flex-col transition-colors hover:border-[var(--border-strong)]',
-                  isCurrent ? 'border-[var(--ink-primary)]/40' : '',
+                  'flex flex-col transition-all duration-150 hover:-translate-y-[1px] hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-card-hover)]',
+                  isCurrent ? 'border-[var(--accent-primary)]/50 ring-1 ring-[var(--accent-primary)]/20' : '',
                 )}
               >
                 <CardHeader>
@@ -253,8 +361,8 @@ export function PlansPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <CardTitle className="text-base">{plan.name}</CardTitle>
                       {isCurrent ? (
-                        <Badge variant="success" size="sm" dot>
-                          {t('common.active')}
+                        <Badge variant="primary" size="sm" dot>
+                          {t('plans.currentPlanBadge')}
                         </Badge>
                       ) : null}
                       {soldOut ? (
@@ -283,34 +391,48 @@ export function PlansPage() {
 
                 <CardContent className="flex-1 space-y-5">
                   {lowest ? (
-                    <div className="flex items-baseline gap-1.5 tabular-nums">
-                      <span className="text-3xl font-semibold tracking-tight text-[var(--ink-primary)]">
-                        {formatCents(lowest.cents, currencySymbol)}
-                      </span>
-                      <span className="text-xs text-[var(--ink-muted)]">
-                        / {t(`period.${lowest.period}`)}
-                      </span>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
+                        <span className="text-3xl font-semibold tracking-tight text-[var(--ink-primary)]">
+                          {formatCents(lowest.cents, currencySymbol)}
+                        </span>
+                        <span className="text-xs text-[var(--ink-muted)]">
+                          / {t(`period.${lowest.period}`)}
+                        </span>
+                        {yearlySavePct >= 5 ? (
+                          <Badge variant="success" size="sm" className="ml-auto">
+                            <Sparkles className="h-3 w-3" />
+                            {t('plans.savePercent', { percent: yearlySavePct })}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      {yearlyCents && yearlyCents > 0 ? (
+                        <div className="text-xs text-[var(--ink-muted)] tabular-nums">
+                          {t('period.yearly')} ·{' '}
+                          {t('plans.perMonthApprox', {
+                            price: formatCents(Math.round(yearlyCents / 12), currencySymbol),
+                          })}
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
 
                   {/* Core Specs Strip */}
                   <div className="flex flex-wrap gap-1.5 text-xs text-[var(--ink-secondary)]">
-                    <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--surface-subtle)] px-2.5 py-1 tabular-nums">
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 tabular-nums">
                       <HardDrive className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                       {t('plans.trafficQuota', { gb: plan.transfer_enable })}
                     </span>
-                    {plan.speed_limit ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--surface-subtle)] px-2.5 py-1 tabular-nums">
-                        <Gauge className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-                        {plan.speed_limit} Mbps
-                      </span>
-                    ) : null}
-                    {plan.device_limit ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--surface-subtle)] px-2.5 py-1 tabular-nums">
-                        <Smartphone className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-                        {t('plans.deviceLimitValue', { count: plan.device_limit })}
-                      </span>
-                    ) : null}
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 tabular-nums">
+                      <Gauge className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                      {plan.speed_limit ? `${plan.speed_limit} Mbps` : t('plans.unlimitedSpeed')}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 tabular-nums">
+                      <Smartphone className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                      {plan.device_limit
+                        ? t('plans.deviceLimitValue', { count: plan.device_limit })
+                        : t('plans.unlimitedDevices')}
+                    </span>
                   </div>
 
                   {/* Feature List or Markdown Description */}
@@ -349,7 +471,11 @@ export function PlansPage() {
                     disabled={soldOut}
                     onClick={() => openCheckout(plan)}
                   >
-                    {soldOut ? t('plans.soldOut') : t('plans.subscribeNow')}
+                    {soldOut
+                      ? t('plans.soldOut')
+                      : isCurrent
+                        ? t('dashboard.renewSubscription')
+                        : t('plans.subscribeNow')}
                   </Button>
                 </CardFooter>
               </Card>
@@ -370,63 +496,97 @@ export function PlansPage() {
       >
         {selectedPlan ? (
           <div className="space-y-5">
-            {hasPendingOrder ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-500/25 bg-rose-500/[0.06] p-3.5 text-xs text-rose-700 dark:text-rose-300">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <div>
-                    <div className="font-semibold">{t('plans.pendingOrderTitle')}</div>
-                    <p className="mt-0.5">{t('plans.pendingOrderWarning')}</p>
-                  </div>
-                </div>
-                <Link to="/orders" onClick={() => setSelectedPlan(null)}>
-                  <Button size="sm" variant="danger">
-                    {t('plans.goToOrders')}
-                  </Button>
-                </Link>
-              </div>
-            ) : null}
+            {hasPendingOrder ? renderPendingOrderBanner(true) : null}
 
             {access?.plan_id && access.plan_id !== selectedPlan.id ? (
-              <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] p-3.5 text-xs text-amber-800 dark:text-amber-300">
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3.5 text-xs text-amber-800 dark:text-amber-300">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{t('plans.planChangeWarning')}</span>
               </div>
             ) : null}
 
-            {/* Billing Period Selector */}
+            {/* Billing Period Selector with Monthly Equivalent & Savings Badges */}
             <div className="space-y-2.5">
               <div className="text-[13px] font-medium text-[var(--ink-primary)]">
                 {t('plans.selectCycle')}
               </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {getAvailablePeriods(selectedPlan).map((period) => {
-                  const cents = selectedPlan.prices[period] as number;
-                  const active = selectedPeriod === period;
-                  return (
-                    <button
-                      key={period}
-                      type="button"
-                      onClick={() => {
-                        setSelectedPeriod(period);
-                        setAppliedVoucher(null);
-                      }}
-                      className={cn(
-                        'flex items-center justify-between rounded-lg border px-3.5 py-3 text-left transition-colors cursor-pointer',
-                        active
-                          ? 'border-[var(--ink-primary)] bg-[var(--surface-subtle)]/70'
-                          : 'border-[var(--border-default)] bg-[var(--surface-card)] hover:border-[var(--border-strong)]',
-                      )}
-                    >
-                      <span className="text-sm font-medium text-[var(--ink-primary)]">
-                        {t(`period.${period}`)}
-                      </span>
-                      <span className="text-sm font-semibold text-[var(--ink-primary)] tabular-nums">
-                        {formatCents(cents, currencySymbol)}
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {(() => {
+                  const available = getAvailablePeriods(selectedPlan);
+                  const baseMonthly =
+                    typeof selectedPlan.prices?.monthly === 'number' &&
+                    selectedPlan.prices.monthly > 0
+                      ? selectedPlan.prices.monthly
+                      : null;
+                  const recommendedPeriod: PeriodKey | null = available.includes('yearly')
+                    ? 'yearly'
+                    : available.includes('half_yearly')
+                      ? 'half_yearly'
+                      : null;
+
+                  return available.map((period) => {
+                    const cents = selectedPlan.prices[period] as number;
+                    const active = selectedPeriod === period;
+                    const months = PERIOD_MONTHS[period];
+                    const perMonthCents =
+                      months && months > 1 ? Math.round(cents / months) : null;
+                    const savePct =
+                      baseMonthly && months && months > 1 && cents > 0
+                        ? Math.round((1 - cents / (baseMonthly * months)) * 100)
+                        : 0;
+                    const isRecommended = recommendedPeriod === period && available.length > 1;
+
+                    return (
+                      <button
+                        key={period}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPeriod(period);
+                          setAppliedVoucher(null);
+                        }}
+                        className={cn(
+                          'flex flex-col gap-1.5 rounded-xl border px-3.5 py-3 text-left transition-all duration-150 cursor-pointer',
+                          active
+                            ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/70 ring-1 ring-[var(--accent-primary)]/30'
+                            : 'border-[var(--border-default)] bg-[var(--surface-card)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]/40',
+                        )}
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-sm font-medium text-[var(--ink-primary)]">
+                              {t(`period.${period}`)}
+                            </span>
+                            {isRecommended ? (
+                              <Badge variant="primary" size="sm">
+                                {t('plans.recommendedBadge')}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <span className="text-sm font-semibold text-[var(--ink-primary)] tabular-nums">
+                            {formatCents(cents, currencySymbol)}
+                          </span>
+                        </div>
+
+                        {perMonthCents !== null || savePct >= 5 ? (
+                          <div className="flex w-full items-center justify-between gap-2 text-[11px] tabular-nums">
+                            <span className="text-[var(--ink-muted)]">
+                              {perMonthCents !== null
+                                ? t('plans.perMonthApprox', {
+                                    price: formatCents(perMonthCents, currencySymbol),
+                                  })
+                                : ''}
+                            </span>
+                            {savePct >= 5 ? (
+                              <Badge variant="success" size="sm">
+                                {t('plans.savePercent', { percent: savePct })}
+                              </Badge>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </button>
+                    );
+                  });
+                })()}
               </div>
             </div>
 
@@ -474,14 +634,14 @@ export function PlansPage() {
               ) : null}
             </div>
 
-            {/* Order Summary */}
-            <div className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/50 p-4">
-              <div className="text-xs font-medium text-[var(--ink-muted)]">
+            {/* Crystal-Clear Order Breakdown */}
+            <div className="space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/50 p-4">
+              <div className="text-xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
                 {t('plans.orderSummary')}
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span className="text-[var(--ink-secondary)]">
-                  {selectedPlan.name} · {t(`period.${selectedPeriod}`)}
+                  {t('plans.subtotal')} ({selectedPlan.name} · {t(`period.${selectedPeriod}`)})
                 </span>
                 <span className="font-medium text-[var(--ink-primary)] tabular-nums">
                   {formatCents(subtotalCents, currencySymbol)}
@@ -493,10 +653,26 @@ export function PlansPage() {
                   <span>-{formatCents(discountCents, currencySymbol)}</span>
                 </div>
               ) : null}
+              {estimatedBalanceDeduction > 0 ? (
+                <div className="flex items-center justify-between text-sm text-[var(--ink-secondary)] tabular-nums">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Wallet className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    {t('plans.balanceDeduction')}
+                    <span className="text-xs text-[var(--ink-muted)]">
+                      ({t('plans.balanceAvailableHint', {
+                        amount: formatCents(walletBalanceCents, currencySymbol),
+                      })})
+                    </span>
+                  </span>
+                  <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                    -{formatCents(estimatedBalanceDeduction, currencySymbol)}
+                  </span>
+                </div>
+              ) : null}
               <div className="flex items-center justify-between border-t border-[var(--border-default)] pt-2.5 text-base font-semibold">
-                <span>{t('plans.total')}</span>
+                <span>{t('plans.estimatedPayable')}</span>
                 <span className="text-[var(--ink-primary)] tabular-nums">
-                  {formatCents(finalTotalCents, currencySymbol)}
+                  {formatCents(estimatedPayableCents, currencySymbol)}
                 </span>
               </div>
             </div>
@@ -523,6 +699,19 @@ export function PlansPage() {
           </div>
         ) : null}
       </Modal>
+
+      {/* Cancel Existing Pending Order Confirmation */}
+      <ConfirmDialog
+        open={Boolean(cancelPendingTarget)}
+        onClose={() => setCancelPendingTarget(null)}
+        onConfirm={handleConfirmCancelOldOrder}
+        title={t('orders.cancelOrder')}
+        description={t('orders.cancelConfirm')}
+        confirmLabel={t('common.confirm')}
+        cancelLabel={t('common.cancel')}
+        variant="danger"
+        loading={cancellingPending}
+      />
     </div>
   );
 }

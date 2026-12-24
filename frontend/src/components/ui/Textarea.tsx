@@ -31,8 +31,8 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
         id={textareaId}
         rows={rows}
         className={cn(
-          'w-full rounded-lg border bg-[var(--surface-card)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/80 transition-colors focus:border-[var(--ink-primary)]/45 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/15 disabled:cursor-not-allowed disabled:bg-[var(--surface-subtle)]/50 disabled:opacity-60',
-          error ? 'border-[var(--status-err)]' : 'border-[var(--border-default)]',
+          'w-full rounded-lg border bg-[var(--surface-card)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/80 transition-all duration-150 hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/20 disabled:cursor-not-allowed disabled:bg-[var(--surface-subtle)]/60 disabled:opacity-60',
+          error ? 'border-[var(--status-err)] focus:border-[var(--status-err)] focus:ring-[var(--status-err)]/20' : 'border-[var(--border-default)]',
           className,
         )}
         {...props}

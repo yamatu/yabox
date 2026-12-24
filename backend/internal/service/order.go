@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"net/url"
 	"strings"
 	"time"
 
@@ -205,12 +206,14 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID, planID int64, pe
 			couponID = &cid
 
 			if coupon.LimitUse != nil {
-				nextLimit := *coupon.LimitUse - 1
-				if nextLimit < 0 {
-					nextLimit = 0
+				res := tx.Model(&model.Coupon{}).
+					Where("id = ? AND limit_use > 0", coupon.ID).
+					UpdateColumn("limit_use", gorm.Expr("limit_use - 1"))
+				if res.Error != nil {
+					return res.Error
 				}
-				if err := tx.Model(&model.Coupon{}).Where("id = ?", coupon.ID).Update("limit_use", nextLimit).Error; err != nil {
-					return err
+				if res.RowsAffected == 0 {
+					return ErrCouponInvalid("Coupon usage limit reached")
 				}
 			}
 		}
@@ -274,21 +277,26 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID, planID int64, pe
 			}
 		}
 
-		// 5. Auto-deduct from user.Balance if available and remaining > 0.
+		// 5. Auto-deduct from user.Balance atomically if available and remaining > 0.
 		var balanceUsed *int64
 		if user.Balance > 0 && remaining > 0 {
 			use := user.Balance
 			if use > remaining {
 				use = remaining
 			}
-			nextBal := user.Balance - use
-			if err := tx.Model(&model.User{}).Where("id = ?", user.ID).Updates(map[string]any{
-				"balance":    nextBal,
-				"updated_at": nowUnix,
-			}).Error; err != nil {
-				return err
+			res := tx.Model(&model.User{}).
+				Where("id = ? AND balance >= ?", user.ID, use).
+				Updates(map[string]any{
+					"balance":    gorm.Expr("balance - ?", use),
+					"updated_at": nowUnix,
+				})
+			if res.Error != nil {
+				return res.Error
 			}
-			user.Balance = nextBal
+			if res.RowsAffected == 0 {
+				return ErrInsufficientBalance("Account balance changed concurrently; please retry")
+			}
+			user.Balance -= use
 			balanceUsed = &use
 			remaining -= use
 		}
@@ -337,6 +345,17 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID, planID int64, pe
 		}
 		if err := tx.Create(&order).Error; err != nil {
 			return err
+		}
+		// Post-insert uniqueness guard: prevents concurrent requests on SQLite (where FOR UPDATE is a no-op)
+		// from committing two simultaneous pending/processing orders for the same user.
+		var postOpenCount int64
+		if err := tx.Model(&model.Order{}).
+			Where("user_id = ? AND status IN ?", user.ID, []int{model.OrderStatusPending, model.OrderStatusProcessing}).
+			Count(&postOpenCount).Error; err != nil {
+			return err
+		}
+		if postOpenCount > 1 {
+			return ErrOrderStateInvalid("You already have an unpaid or processing order")
 		}
 		created = order
 		autoSettle = (order.TotalAmount == 0)
@@ -426,9 +445,7 @@ func (s *OrderService) Checkout(ctx context.Context, userID int64, tradeNo strin
 		baseNotify = strings.TrimRight(strings.TrimSpace(notifyBaseURL), "/")
 	}
 	notifyURL := payment.BuildNotifyURL(gw, baseNotify, hookPrefix)
-	if strings.TrimSpace(returnURL) == "" {
-		returnURL = baseNotify + "/orders/" + order.TradeNo
-	}
+	returnURL = sanitizeCheckoutReturnURL(returnURL, baseNotify, order.TradeNo)
 
 	payRes, err := driver.Pay(ctx, map[string]any(gw.Config), payment.PayOrder{
 		TradeNo:     order.TradeNo,
@@ -486,13 +503,19 @@ func (s *OrderService) Paid(ctx context.Context, tradeNo, callbackNo string) err
 		if cb != "" {
 			cbPtr = &cb
 		}
-		if err := tx.Model(&model.Order{}).Where("id = ? AND status = ?", order.ID, model.OrderStatusPending).Updates(map[string]any{
-			"status":      model.OrderStatusProcessing,
-			"paid_at":     nowUnix,
-			"callback_no": cbPtr,
-			"updated_at":  nowUnix,
-		}).Error; err != nil {
-			return err
+		res := tx.Model(&model.Order{}).
+			Where("id = ? AND status = ?", order.ID, model.OrderStatusPending).
+			Updates(map[string]any{
+				"status":      model.OrderStatusProcessing,
+				"paid_at":     nowUnix,
+				"callback_no": cbPtr,
+				"updated_at":  nowUnix,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil // raced with concurrent settlement or cancellation
 		}
 		order.Status = model.OrderStatusProcessing
 		order.PaidAt = &nowUnix
@@ -533,13 +556,25 @@ func (s *OrderService) Open(ctx context.Context, tradeNo string) error {
 	_, _ = s.settings.All(ctx)
 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Atomically claim the processing order first so concurrent Open() calls
+		// cannot double-provision or double-credit surplus_credit even on SQLite.
+		claimRes := tx.Model(&model.Order{}).
+			Where("trade_no = ? AND status = ?", strings.TrimSpace(tradeNo), model.OrderStatusProcessing).
+			Updates(map[string]any{
+				"status":     model.OrderStatusCompleted,
+				"updated_at": nowUnix,
+			})
+		if claimRes.Error != nil {
+			return claimRes.Error
+		}
+		if claimRes.RowsAffected == 0 {
+			return nil // already opened or not in processing state (idempotent)
+		}
+
 		var order model.Order
 		if err := lockForUpdate(tx).
-			Where("trade_no = ? AND status = ?", strings.TrimSpace(tradeNo), model.OrderStatusProcessing).
+			Where("trade_no = ?", strings.TrimSpace(tradeNo)).
 			First(&order).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil // already opened or not in processing state (idempotent)
-			}
 			return err
 		}
 
@@ -558,9 +593,10 @@ func (s *OrderService) Open(ctx context.Context, tradeNo string) error {
 			return err
 		}
 
-		// Credit excess upgrade surplus back to user's balance.
+		// Credit excess upgrade surplus back to user's balance atomically.
+		var surplusCreditDelta int64
 		if order.SurplusCredit != nil && *order.SurplusCredit > 0 {
-			user.Balance += *order.SurplusCredit
+			surplusCreditDelta = *order.SurplusCredit
 		}
 
 		// Mark offset orders as STATUS_DISCOUNTED (4).
@@ -668,8 +704,7 @@ func (s *OrderService) Open(ctx context.Context, tradeNo string) error {
 			user.NextResetAt = s.trafficReset.CalcNextResetAt(ctx, &user, &plan, now)
 		}
 
-		if err := tx.Model(&model.User{}).Where("id = ?", user.ID).Updates(map[string]any{
-			"balance":         user.Balance,
+		userUpdates := map[string]any{
 			"plan_id":         user.PlanID,
 			"group_id":        user.GroupID,
 			"transfer_enable": user.TransferEnable,
@@ -680,14 +715,11 @@ func (s *OrderService) Open(ctx context.Context, tradeNo string) error {
 			"u":               user.U,
 			"d":               user.D,
 			"updated_at":      nowUnix,
-		}).Error; err != nil {
-			return err
 		}
-
-		if err := tx.Model(&model.Order{}).Where("id = ?", order.ID).Updates(map[string]any{
-			"status":     model.OrderStatusCompleted,
-			"updated_at": nowUnix,
-		}).Error; err != nil {
+		if surplusCreditDelta > 0 {
+			userUpdates["balance"] = gorm.Expr("balance + ?", surplusCreditDelta)
+		}
+		if err := tx.Model(&model.User{}).Where("id = ?", user.ID).Updates(userUpdates).Error; err != nil {
 			return err
 		}
 
@@ -725,36 +757,37 @@ func (s *OrderService) Cancel(ctx context.Context, tradeNo string, userID *int64
 		}
 
 		nowUnix := time.Now().Unix()
-		if err := tx.Model(&model.Order{}).Where("id = ?", order.ID).Updates(map[string]any{
-			"status":     model.OrderStatusCancelled,
-			"updated_at": nowUnix,
-		}).Error; err != nil {
-			return err
+		// Atomically claim the cancellation so concurrent Cancel calls cannot double-refund balance or coupons.
+		cancelRes := tx.Model(&model.Order{}).
+			Where("id = ? AND status = ?", order.ID, model.OrderStatusPending).
+			Updates(map[string]any{
+				"status":     model.OrderStatusCancelled,
+				"updated_at": nowUnix,
+			})
+		if cancelRes.Error != nil {
+			return cancelRes.Error
+		}
+		if cancelRes.RowsAffected == 0 {
+			return ErrOrderStateInvalid("Only pending orders can be cancelled")
 		}
 
-		// Refund deducted balance.
+		// Refund deducted balance atomically.
 		if order.BalanceAmount != nil && *order.BalanceAmount > 0 {
-			var user model.User
-			if err := lockForUpdate(tx).First(&user, order.UserID).Error; err != nil {
-				return err
-			}
 			refunded = *order.BalanceAmount
-			if err := tx.Model(&model.User{}).Where("id = ?", user.ID).Updates(map[string]any{
-				"balance":    user.Balance + refunded,
+			if err := tx.Model(&model.User{}).Where("id = ?", order.UserID).Updates(map[string]any{
+				"balance":    gorm.Expr("balance + ?", refunded),
 				"updated_at": nowUnix,
 			}).Error; err != nil {
 				return err
 			}
 		}
 
-		// Release coupon usage back if coupon had a finite limit_use.
+		// Release coupon usage back atomically if coupon had a finite limit_use.
 		if order.CouponID != nil && *order.CouponID > 0 {
-			var coupon model.Coupon
-			if err := lockForUpdate(tx).First(&coupon, *order.CouponID).Error; err == nil && coupon.LimitUse != nil {
-				if err := tx.Model(&model.Coupon{}).Where("id = ?", coupon.ID).
-					Update("limit_use", *coupon.LimitUse+1).Error; err != nil {
-					return err
-				}
+			if err := tx.Model(&model.Coupon{}).
+				Where("id = ? AND limit_use IS NOT NULL", *order.CouponID).
+				UpdateColumn("limit_use", gorm.Expr("limit_use + 1")).Error; err != nil {
+				return err
 			}
 		}
 		return nil
@@ -891,13 +924,22 @@ func (s *OrderService) ProcessPendingCommissions(ctx context.Context, confirmAge
 	for _, oid := range orderIDs {
 		distributed := false
 		err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			var order model.Order
-			if err := lockForUpdate(tx).
+			// Atomically claim the order for commission distribution to prevent concurrent double payout.
+			claimRes := tx.Model(&model.Order{}).
 				Where("id = ? AND status = ? AND commission_status = ?", oid, model.OrderStatusCompleted, model.CommissionStatusDistributing).
-				First(&order).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return nil
-				}
+				Updates(map[string]any{
+					"commission_status": model.CommissionStatusValid,
+					"updated_at":        nowUnix,
+				})
+			if claimRes.Error != nil {
+				return claimRes.Error
+			}
+			if claimRes.RowsAffected == 0 {
+				return nil
+			}
+
+			var order model.Order
+			if err := lockForUpdate(tx).First(&order, oid).Error; err != nil {
 				return err
 			}
 			if order.InviteUserID == nil || order.CommissionBalance <= 0 {
@@ -926,13 +968,11 @@ func (s *OrderService) ProcessPendingCommissions(ctx context.Context, confirmAge
 					share := int64(math.Floor(float64(order.CommissionBalance) * (pct / 100.0)))
 					if share > 0 {
 						creditCol := "commission_balance"
-						nextVal := inviter.CommissionBalance + share
 						if withdrawClosed {
 							creditCol = "balance"
-							nextVal = inviter.Balance + share
 						}
 						if err := tx.Model(&model.User{}).Where("id = ?", inviter.ID).Updates(map[string]any{
-							creditCol:    nextVal,
+							creditCol:    gorm.Expr(creditCol+" + ?", share),
 							"updated_at": nowUnix,
 						}).Error; err != nil {
 							return err
@@ -954,7 +994,6 @@ func (s *OrderService) ProcessPendingCommissions(ctx context.Context, confirmAge
 			}
 
 			if err := tx.Model(&model.Order{}).Where("id = ?", order.ID).Updates(map[string]any{
-				"commission_status":         model.CommissionStatusValid,
 				"actual_commission_balance": totalPaid,
 				"updated_at":                nowUnix,
 			}).Error; err != nil {
@@ -1107,7 +1146,9 @@ func (s *OrderService) GetDetail(ctx context.Context, id *int64, tradeNo string,
 	}
 	if len(order.SurplusOrderIDs) > 0 {
 		var surplus []model.Order
-		_ = s.db.WithContext(ctx).Where("id IN ?", []int64(order.SurplusOrderIDs)).Find(&surplus).Error
+		_ = s.db.WithContext(ctx).
+			Where("id IN ? AND user_id = ?", []int64(order.SurplusOrderIDs), order.UserID).
+			Find(&surplus).Error
 		dto.SurplusOrders = surplus
 	}
 	return dto, nil
@@ -1288,4 +1329,34 @@ func ptrInt64Val(p *int64) int64 {
 		return 0
 	}
 	return *p
+}
+
+// sanitizeCheckoutReturnURL prevents Open Redirect / javascript: injection in gateway return_url.
+// Allows safe single-slash local paths or HTTP(S) URLs matching baseNotify's origin.
+func sanitizeCheckoutReturnURL(raw, baseNotify, tradeNo string) string {
+	fallback := strings.TrimRight(baseNotify, "/") + "/orders/" + tradeNo
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return fallback
+	}
+	if safePath, err := ValidateLocalRedirect(s); err == nil && safePath != "" {
+		return strings.TrimRight(baseNotify, "/") + safePath
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f || s[i] == '\\' {
+			return fallback
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fallback
+	}
+	base, err := url.Parse(strings.TrimSpace(baseNotify))
+	if err != nil || base.Host == "" {
+		return fallback
+	}
+	if !strings.EqualFold(u.Scheme, base.Scheme) || !strings.EqualFold(u.Host, base.Host) {
+		return fallback
+	}
+	return s
 }

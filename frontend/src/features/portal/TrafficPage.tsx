@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Area,
@@ -11,11 +12,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowDown, ArrowUp, Database, HelpCircle, Info } from 'lucide-react';
+import { ArrowDown, ArrowUp, Database, HelpCircle, Info, Server } from 'lucide-react';
 import { useT } from '@/i18n';
 import { getTrafficUsage } from '@/api/portal';
 import {
   Badge,
+  Button,
   Card,
   CardContent,
   CardHeader,
@@ -31,11 +33,14 @@ import type { TrafficLogEntryDTO } from '@/types/portal';
 
 export function TrafficPage() {
   const { t, locale } = useT();
+  const [days, setDays] = useState<'7' | '14' | '30'>('30');
   const [chartMode, setChartMode] = useState<'area' | 'bar'>('area');
 
+  const numericDays = Number(days);
+
   const usageQuery = useQuery({
-    queryKey: ['portal', 'usage', 30],
-    queryFn: () => getTrafficUsage(30),
+    queryKey: ['portal', 'usage', numericDays],
+    queryFn: () => getTrafficUsage(numericDays),
   });
 
   const logs = usageQuery.data ?? [];
@@ -120,13 +125,44 @@ export function TrafficPage() {
     },
   ];
 
+  const tooltipStyles = {
+    contentStyle: {
+      backgroundColor: 'var(--surface-elevated)',
+      borderColor: 'var(--border-default)',
+      borderRadius: '10px',
+      fontSize: '12px',
+      color: 'var(--ink-primary)',
+      boxShadow: 'var(--shadow-elevated)',
+    },
+    labelStyle: {
+      color: 'var(--ink-primary)',
+      fontWeight: 600,
+      marginBottom: '4px',
+    },
+    itemStyle: {
+      color: 'var(--ink-secondary)',
+    },
+  };
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
-          {t('traffic.title')}
-        </h1>
-        <p className="mt-1 text-sm text-[var(--ink-muted)]">{t('traffic.subtitle')}</p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
+            {t('traffic.title')}
+          </h1>
+          <p className="mt-1 text-sm text-[var(--ink-muted)]">{t('traffic.subtitle')}</p>
+        </div>
+
+        <Tabs
+          value={days}
+          onChange={setDays}
+          items={[
+            { key: '7', label: t('traffic.daysRange', { days: 7 }) },
+            { key: '14', label: t('traffic.daysRange', { days: 14 }) },
+            { key: '30', label: t('traffic.daysRange', { days: 30 }) },
+          ]}
+        />
       </div>
 
       <div className="flex items-center gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] px-4 py-2.5 text-xs text-[var(--ink-secondary)]">
@@ -172,12 +208,12 @@ export function TrafficPage() {
                   <AreaChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                     <defs>
                       <linearGradient id="dlGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#2563eb" stopOpacity={0.22} />
-                        <stop offset="95%" stopColor="#2563eb" stopOpacity={0} />
+                        <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.26} />
+                        <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
                       </linearGradient>
                       <linearGradient id="ulGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#16a34a" stopOpacity={0.18} />
-                        <stop offset="95%" stopColor="#16a34a" stopOpacity={0} />
+                        <stop offset="5%" stopColor="#22c55e" stopOpacity={0.22} />
+                        <stop offset="95%" stopColor="#22c55e" stopOpacity={0} />
                       </linearGradient>
                     </defs>
                     <CartesianGrid
@@ -197,30 +233,22 @@ export function TrafficPage() {
                       tick={{ fontSize: 11, fill: 'var(--ink-muted)' }}
                       unit=" GB"
                     />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--surface-card)',
-                        borderColor: 'var(--border-default)',
-                        borderRadius: '10px',
-                        fontSize: '12px',
-                        boxShadow: 'var(--shadow-elevated)',
-                      }}
-                    />
+                    <Tooltip {...tooltipStyles} />
                     <Area
                       type="monotone"
                       dataKey="downloadGb"
                       name={t('traffic.actualDownload')}
-                      stroke="#2563eb"
+                      stroke="#3b82f6"
                       fill="url(#dlGrad)"
-                      strokeWidth={1.75}
+                      strokeWidth={2}
                     />
                     <Area
                       type="monotone"
                       dataKey="uploadGb"
                       name={t('traffic.actualUpload')}
-                      stroke="#16a34a"
+                      stroke="#22c55e"
                       fill="url(#ulGrad)"
-                      strokeWidth={1.75}
+                      strokeWidth={2}
                     />
                   </AreaChart>
                 ) : (
@@ -242,20 +270,12 @@ export function TrafficPage() {
                       tick={{ fontSize: 11, fill: 'var(--ink-muted)' }}
                       unit=" GB"
                     />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--surface-card)',
-                        borderColor: 'var(--border-default)',
-                        borderRadius: '10px',
-                        fontSize: '12px',
-                        boxShadow: 'var(--shadow-elevated)',
-                      }}
-                    />
+                    <Tooltip {...tooltipStyles} />
                     <Bar
                       dataKey="deductedGb"
                       name={t('traffic.deducted')}
-                      fill="#2563eb"
-                      radius={[4, 4, 0, 0]}
+                      fill="#3b82f6"
+                      radius={[5, 5, 0, 0]}
                     />
                   </BarChart>
                 )}
@@ -272,6 +292,14 @@ export function TrafficPage() {
         loading={usageQuery.isLoading}
         clientPageSize={15}
         emptyTitle={t('traffic.noRecords')}
+        emptyDescription={t('traffic.noRecordsDesc')}
+        emptyAction={
+          <Link to="/nodes">
+            <Button variant="outline" size="sm" leftIcon={<Server className="h-3.5 w-3.5" />}>
+              {t('traffic.viewNodes')}
+            </Button>
+          </Link>
+        }
       />
     </div>
   );

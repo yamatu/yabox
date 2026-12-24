@@ -44,7 +44,7 @@ export function Tabs<T extends string = string>({
               disabled={item.disabled}
               onClick={() => onChange(item.key)}
               className={cn(
-                'relative inline-flex items-center gap-2 whitespace-nowrap px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
+                'relative inline-flex items-center gap-2 whitespace-nowrap px-3.5 py-2.5 text-sm font-medium transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
                 active
                   ? 'text-[var(--ink-primary)]'
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
@@ -58,7 +58,7 @@ export function Tabs<T extends string = string>({
                 </span>
               ) : null}
               {active ? (
-                <span className="absolute right-0 bottom-0 left-0 h-[1.5px] rounded-full bg-[var(--ink-primary)]" />
+                <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[var(--accent-primary)]" />
               ) : null}
             </button>
           );
@@ -71,7 +71,7 @@ export function Tabs<T extends string = string>({
     <div
       role="tablist"
       className={cn(
-        'inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-[var(--border-default)]/60 bg-[var(--surface-subtle)] p-0.5',
+        'inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[var(--border-default)]/80 bg-[var(--surface-subtle)] p-1',
         className,
       )}
     >
@@ -86,10 +86,10 @@ export function Tabs<T extends string = string>({
             disabled={item.disabled}
             onClick={() => onChange(item.key)}
             className={cn(
-              'inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-3 py-1.5 text-xs font-medium transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
+              'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-150 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
               active
-                ? 'bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                ? 'border border-[var(--border-default)]/80 bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] dark:border-[var(--border-strong)]/70'
+                : 'border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
             )}
           >
             {item.icon}

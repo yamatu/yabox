@@ -8,8 +8,10 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"math/bits"
 	"net/http"
 	"os"
@@ -48,10 +50,48 @@ var (
 
 	svgOpenTagRE        = regexp.MustCompile(`(?i)<\s*svg(?:\s|>|/)`)
 	svgCloseTagRE       = regexp.MustCompile(`(?i)</\s*svg\s*>`)
-	svgForbiddenTagRE   = regexp.MustCompile(`(?i)<\s*(script|foreignobject|iframe|object|embed|applet)\b`)
+	svgForbiddenTagRE   = regexp.MustCompile(`(?i)<\s*(script|foreignobject|iframe|object|embed|applet|animate|animatemotion|animatetransform|set|use|style|a|handler|listener|image|feimage|meta|link|base|form|input|button|textarea|select|audio|video)\b`)
 	svgEventHandlerRE   = regexp.MustCompile(`(?i)(?:^|[\s/"'])on[a-z]+\s*=`)
-	svgDangerousProtoRE = regexp.MustCompile(`(?i)(?:javascript|vbscript)\s*:`)
-	svgDataHTMLRE       = regexp.MustCompile(`(?i)data\s*:\s*text/html`)
+	svgDangerousProtoRE = regexp.MustCompile(`(?i)(?:javascript|vbscript|data)\s*:`)
+	svgDataHTMLRE       = regexp.MustCompile(`(?i)data\s*:\s*(?:text/html|image/svg\+xml|application/)`)
+	svgLocalFragmentRE  = regexp.MustCompile(`^#[A-Za-z0-9_.:-]+$`)
+	svgStyleURLRE       = regexp.MustCompile(`(?i)url\s*\(\s*['"]?([^)'"]+)['"]?\s*\)`)
+
+	// Strict allowlist of safe static geometric/presentation SVG tags.
+	svgAllowedTags = map[string]bool{
+		"svg":            true,
+		"g":              true,
+		"defs":           true,
+		"title":          true,
+		"desc":           true,
+		"metadata":       true,
+		"path":           true,
+		"rect":           true,
+		"circle":         true,
+		"ellipse":        true,
+		"line":           true,
+		"polyline":       true,
+		"polygon":        true,
+		"lineargradient": true,
+		"radialgradient": true,
+		"stop":           true,
+		"clippath":       true,
+		"mask":           true,
+		"pattern":        true,
+		"symbol":         true,
+		"filter":         true,
+		"fegaussianblur": true,
+		"feoffset":       true,
+		"feblend":        true,
+		"fecolormatrix":  true,
+		"fedropshadow":   true,
+		"feflood":        true,
+		"fecomposite":    true,
+		"femerge":        true,
+		"femergenode":    true,
+		"text":           true,
+		"tspan":          true,
+	}
 )
 
 // FaviconSettingReader abstracts reading persisted favicon settings from v2_settings.
@@ -264,14 +304,120 @@ func isValidSVGPayload(data []byte) bool {
 }
 
 func validateSafeSVG(data []byte) error {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return errors.New("uploaded SVG contains null bytes")
+	}
+	// Fast regex defense-in-depth before XML tokenization.
 	if svgForbiddenTagRE.Match(data) {
-		return errors.New("uploaded SVG contains disallowed active tags (such as <script>)")
+		return errors.New("uploaded SVG contains disallowed active tags (such as <script>, <animate>, <set>, <use>, or <style>)")
 	}
 	if svgEventHandlerRE.Match(data) {
 		return errors.New("uploaded SVG contains disallowed inline event handlers")
 	}
 	if svgDangerousProtoRE.Match(data) || svgDataHTMLRE.Match(data) {
 		return errors.New("uploaded SVG contains disallowed URI scheme")
+	}
+
+	// Strict XML tokenizer pass defeats XML entity encoding (e.g. &#x6a;avascript:),
+	// <!ENTITY>/<!DOCTYPE> XXE/Billion-Laughs, <?xml-stylesheet?> XSLT XSS, CDATA smuggling,
+	// and whitespace/case obfuscation tricks.
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = true
+	dec.Entity = map[string]string{} // disable custom entity expansion
+
+	sawRoot := false
+	elemCount := 0
+	const maxSVGElements = 4096
+
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("uploaded SVG is not valid XML: %v", err)
+		}
+
+		switch t := tok.(type) {
+		case xml.Directive:
+			// Block <!DOCTYPE ...>, <!ENTITY ...>, <!ELEMENT ...>, etc.
+			return errors.New("uploaded SVG contains disallowed XML directive (DOCTYPE/ENTITY)")
+		case xml.ProcInst:
+			// Allow ONLY standard <?xml ...?> prolog; block <?xml-stylesheet ...?> etc.
+			if !strings.EqualFold(strings.TrimSpace(t.Target), "xml") {
+				return errors.New("uploaded SVG contains disallowed XML processing instruction")
+			}
+		case xml.StartElement:
+			elemCount++
+			if elemCount > maxSVGElements {
+				return errors.New("uploaded SVG exceeds maximum element count")
+			}
+			tag := strings.ToLower(strings.TrimSpace(t.Name.Local))
+			if !sawRoot {
+				if tag != "svg" {
+					return errors.New("uploaded SVG root element must be <svg>")
+				}
+				sawRoot = true
+			}
+			if !svgAllowedTags[tag] {
+				return fmt.Errorf("uploaded SVG contains disallowed tag <%s>", tag)
+			}
+			for _, attr := range t.Attr {
+				if err := validateSafeSVGAttr(attr); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !sawRoot {
+		return errors.New("uploaded SVG missing root <svg> element")
+	}
+	return nil
+}
+
+func validateSafeSVGAttr(attr xml.Attr) error {
+	local := strings.ToLower(strings.TrimSpace(attr.Name.Local))
+	space := strings.ToLower(strings.TrimSpace(attr.Name.Space))
+	val := strings.TrimSpace(attr.Value)
+
+	// Normalize value by stripping ASCII whitespace & control characters to defeat
+	// obfuscation like "java\tscript:" or "&#x09;javascript:".
+	compact := strings.ToLower(strings.Map(func(r rune) rune {
+		if r <= 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, val))
+
+	// Block all inline event handler attributes (onload, onerror, onbegin, etc.).
+	if strings.HasPrefix(local, "on") {
+		return fmt.Errorf("uploaded SVG contains disallowed event attribute %q", local)
+	}
+
+	// Block dangerous schemes / CSS script expressions in any attribute value.
+	for _, forbidden := range []string{"javascript:", "vbscript:", "data:", "expression(", "@import", "behavior:", "-moz-binding"} {
+		if strings.Contains(compact, forbidden) {
+			return errors.New("uploaded SVG contains disallowed URI or active expression")
+		}
+	}
+
+	// Block external references on href / xlink:href / src / action / formaction / codebase.
+	// Allow only safe local fragment identifiers (#id) on href for gradient/clip references.
+	if local == "href" || local == "src" || local == "action" || local == "formaction" || local == "codebase" || strings.Contains(space, "xlink") {
+		if local == "href" && svgLocalFragmentRE.MatchString(val) {
+			return nil
+		}
+		return fmt.Errorf("uploaded SVG contains disallowed reference attribute %q", local)
+	}
+
+	// Inspect inline style url(...) references: allow ONLY local url(#id) references.
+	if local == "style" || strings.Contains(compact, "url(") {
+		matches := svgStyleURLRE.FindAllStringSubmatch(val, -1)
+		for _, m := range matches {
+			if len(m) >= 2 && !svgLocalFragmentRE.MatchString(strings.TrimSpace(m[1])) {
+				return errors.New("uploaded SVG contains disallowed external url() reference")
+			}
+		}
 	}
 	return nil
 }
@@ -509,6 +655,9 @@ func (f *FaviconHandler) stateLocked() FaviconState {
 func serveCachedBytes(c *gin.Context, data []byte, contentType, etag, cacheControl string) {
 	c.Header("ETag", etag)
 	c.Header("Cache-Control", cacheControl)
+	if strings.Contains(strings.ToLower(contentType), "image/svg+xml") {
+		c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	}
 	if matchesETagHeader(c.GetHeader("If-None-Match"), etag) {
 		c.Status(http.StatusNotModified)
 		return

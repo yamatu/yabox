@@ -32,6 +32,7 @@ import type {
   ConsoleDocSavePayload,
   ConsoleGatewayDTO,
   ConsoleGatewaySavePayload,
+  ConsoleGeneratedUserDTO,
   ConsoleGiftCardCodeDTO,
   ConsoleGiftCardCodeGeneratePayload,
   ConsoleGiftCardStatsDTO,
@@ -48,6 +49,8 @@ import type {
   ConsolePlanDTO,
   ConsolePlanSavePayload,
   ConsoleUserBroadcastPayload,
+  ConsoleUserCreatePayload,
+  ConsoleUserCreateResponseDTO,
   ConsoleUserDTO,
   ConsoleUserGeneratePayload,
   ConsoleUserUpdatePayload,
@@ -811,6 +814,12 @@ export function getConsoleUser(id: number): Promise<ConsoleUserDTO> {
   return apiGet<ConsoleUserDTO>(cPath(`/users/${id}`));
 }
 
+export function createConsoleUser(
+  payload: ConsoleUserCreatePayload,
+): Promise<ConsoleUserCreateResponseDTO> {
+  return apiPost<ConsoleUserCreateResponseDTO>(cPath('/users'), payload);
+}
+
 export function updateConsoleUser(
   id: number,
   payload: ConsoleUserUpdatePayload,
@@ -820,8 +829,8 @@ export function updateConsoleUser(
 
 export function generateConsoleUsers(
   payload: ConsoleUserGeneratePayload,
-): Promise<{ users: Array<{ email: string; password: string }> }> {
-  return apiPost<{ users: Array<{ email: string; password: string }> }>(
+): Promise<{ users: ConsoleGeneratedUserDTO[] }> {
+  return apiPost<{ users: ConsoleGeneratedUserDTO[] }>(
     cPath('/users/generate'),
     payload,
   );

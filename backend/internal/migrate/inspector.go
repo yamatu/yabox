@@ -6,13 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"yabox/internal/config"
 	"yabox/internal/database"
@@ -1238,10 +1243,82 @@ func physicalTableName(prefix string, td tableDef) string {
 	return prefix + td.Key
 }
 
-func openIsolatedDB(driver, dsn string) (*gorm.DB, error) {
-	if strings.TrimSpace(dsn) == "" {
-		return nil, errors.New("source dsn must not be empty")
+// ValidateMigrationDSN validates external source database driver & DSN inputs before opening
+// a migration connection, preventing SQLite PRAGMA/query/traversal injections, arbitrary file
+// creation on disk, and MySQL LOAD DATA LOCAL INFILE (allowAllFiles=true) file exfiltration.
+func ValidateMigrationDSN(driver, dsn string) (string, string, error) {
+	normDriver := strings.ToLower(strings.TrimSpace(driver))
+	rawDSN := strings.TrimSpace(dsn)
+	if rawDSN == "" {
+		return "", "", errors.New("source dsn must not be empty")
 	}
+	if strings.ContainsAny(rawDSN, "\x00\r\n") {
+		return "", "", errors.New("source dsn contains disallowed control characters")
+	}
+
+	switch normDriver {
+	case "", "sqlite", "sqlite3":
+		normDriver = database.DialectSQLite
+		lower := strings.ToLower(rawDSN)
+		if strings.HasPrefix(lower, "file:") || strings.Contains(rawDSN, "?") {
+			// Strictly disallow arbitrary SQLite URI query parameters (_pragma, load_extension, vfs, mode=rwc, etc.).
+			return "", "", errors.New("sqlite migration dsn must be a plain file path without URI query parameters or pragmas")
+		}
+		if lower == ":memory:" {
+			return "", "", errors.New("sqlite migration dsn must reference an existing database file")
+		}
+		// Reject path traversal segments ("..") cleanly across Windows and POSIX separators.
+		for _, seg := range strings.FieldsFunc(rawDSN, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return "", "", errors.New("sqlite migration path must not contain '..' traversal segments")
+			}
+		}
+		cleanPath := filepath.Clean(rawDSN)
+		info, err := os.Stat(cleanPath)
+		if err != nil {
+			return "", "", fmt.Errorf("sqlite source file is not accessible: %w", err)
+		}
+		if info.IsDir() || !info.Mode().IsRegular() {
+			return "", "", errors.New("sqlite migration path must reference an existing regular file")
+		}
+		return normDriver, cleanPath, nil
+
+	case "mysql", "mariadb":
+		normDriver = database.DialectMySQL
+		if idx := strings.IndexByte(rawDSN, '?'); idx >= 0 {
+			params, err := url.ParseQuery(rawDSN[idx+1:])
+			if err != nil {
+				return "", "", fmt.Errorf("invalid mysql dsn query parameters: %w", err)
+			}
+			for k, vals := range params {
+				lk := strings.ToLower(strings.TrimSpace(k))
+				if lk == "allowallfiles" || lk == "multistatements" {
+					for _, v := range vals {
+						lv := strings.ToLower(strings.TrimSpace(v))
+						if lv != "" && lv != "false" && lv != "0" {
+							return "", "", fmt.Errorf("mysql dsn parameter %q is disallowed for security", k)
+						}
+					}
+				}
+			}
+		}
+		return normDriver, rawDSN, nil
+
+	case "postgres", "postgresql", "pg":
+		normDriver = database.DialectPostgres
+		return normDriver, rawDSN, nil
+
+	default:
+		return "", "", fmt.Errorf("unsupported source database driver %q (expected sqlite, mysql, or postgres)", driver)
+	}
+}
+
+func openIsolatedDB(driver, dsn string) (*gorm.DB, error) {
+	normDriver, safeDSN, err := ValidateMigrationDSN(driver, dsn)
+	if err != nil {
+		return nil, err
+	}
+
 	// Preserve global model.TablePrefix and model.DBLocation while opening isolated source DB connection.
 	savedPrefix := model.TablePrefix
 	savedLoc := model.DBLocation()
@@ -1249,9 +1326,28 @@ func openIsolatedDB(driver, dsn string) (*gorm.DB, error) {
 	if savedLoc != nil && savedLoc.String() != "" {
 		tzName = savedLoc.String()
 	}
+
+	// Open SQLite source databases strictly read-only without creating files/directories or mutating WAL state.
+	if normDriver == database.DialectSQLite {
+		roURI := "file:" + filepath.ToSlash(safeDSN) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(10000)"
+		db, err := gorm.Open(sqlite.Open(roURI), &gorm.Config{
+			Logger: logger.Default.LogMode(logger.Silent),
+		})
+		model.TablePrefix = savedPrefix
+		model.SetDBLocation(savedLoc)
+		if err != nil {
+			return nil, fmt.Errorf("open read-only sqlite source: %w", err)
+		}
+		if sqlDB, err := db.DB(); err == nil {
+			sqlDB.SetMaxOpenConns(2)
+			sqlDB.SetMaxIdleConns(1)
+		}
+		return db, nil
+	}
+
 	db, err := database.Open(config.DatabaseConfig{
-		Driver:      driver,
-		DSN:         dsn,
+		Driver:      normDriver,
+		DSN:         safeDSN,
 		TablePrefix: savedPrefix,
 		Timezone:    tzName,
 		MaxOpen:     5,

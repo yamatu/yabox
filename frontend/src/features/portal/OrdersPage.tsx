@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Check,
   CheckCircle2,
   Clock,
   CreditCard,
   ExternalLink,
+  ShoppingBag,
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -36,6 +38,7 @@ import {
   type BadgeVariant,
   type DataTableColumn,
 } from '@/components/ui';
+import { sanitizeSafeUrl } from '@/features/auth/redirect';
 import type { OrderStatus } from '@/types/common';
 import type { OrderDTO } from '@/types/portal';
 
@@ -54,6 +57,69 @@ function getOrderStatusVariant(status: OrderStatus): BadgeVariant {
   }
 }
 
+function OrderProgressStepper({ status }: { status: OrderStatus }) {
+  const { t } = useT();
+  if (status === 2) return null;
+
+  const currentStep = status === 0 ? 0 : status === 1 ? 1 : 2;
+  const steps = [
+    { key: 'pending', label: t('orders.stepPending') },
+    { key: 'processing', label: t('orders.stepProcessing') },
+    { key: 'completed', label: t('orders.stepCompleted') },
+  ];
+
+  return (
+    <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-4 py-3.5">
+      <div className="flex items-center justify-between gap-2">
+        {steps.map((step, idx) => {
+          const done = idx < currentStep || currentStep === 2;
+          const active = idx === currentStep && currentStep < 2;
+          return (
+            <div key={step.key} className="flex flex-1 items-center gap-2 last:flex-none">
+              <div className="flex items-center gap-2">
+                <div
+                  className={cn(
+                    'flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold transition-colors',
+                    done
+                      ? 'bg-emerald-500 text-white'
+                      : active
+                        ? 'bg-[var(--accent-primary)] text-white'
+                        : 'border border-[var(--border-strong)] bg-[var(--surface-card)] text-[var(--ink-muted)]',
+                  )}
+                >
+                  {done ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : active && idx === 1 ? (
+                    <Spinner size="xs" className="text-white" />
+                  ) : (
+                    idx + 1
+                  )}
+                </div>
+                <span
+                  className={cn(
+                    'text-xs font-medium whitespace-nowrap',
+                    done || active ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]',
+                  )}
+                >
+                  {step.label}
+                </span>
+              </div>
+              {idx < steps.length - 1 ? (
+                <div
+                  className={cn(
+                    'mx-1 h-[2px] flex-1 rounded-full',
+                    idx < currentStep ? 'bg-emerald-500' : 'bg-[var(--border-default)]',
+                  )}
+                />
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function OrdersPage() {
   const { t, locale } = useT();
   const navigate = useNavigate();
@@ -69,6 +135,7 @@ export function OrdersPage() {
   const [selectedGatewayId, setSelectedGatewayId] = useState<number | null>(null);
   const [paying, setPaying] = useState(false);
   const [qrPayload, setQrPayload] = useState<string | null>(null);
+  const [redirectUrl, setRedirectUrl] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
 
@@ -132,6 +199,7 @@ export function OrdersPage() {
       void refreshProfile();
       if (polled.status === 3) {
         setQrPayload(null);
+        setRedirectUrl(null);
         toast.success(t('orders.paidSuccess'));
       }
     }
@@ -155,11 +223,13 @@ export function OrdersPage() {
   const openOrder = (tradeNo: string) => {
     setActiveTradeNo(tradeNo);
     setQrPayload(null);
+    setRedirectUrl(null);
   };
 
   const closeDrawer = () => {
     setActiveTradeNo(null);
     setQrPayload(null);
+    setRedirectUrl(null);
     if (routeTradeNo) {
       navigate('/orders', { replace: true });
     }
@@ -188,7 +258,14 @@ export function OrdersPage() {
       } else if (res.mode === 'qr' && typeof res.payload === 'string') {
         setQrPayload(res.payload);
       } else if (res.mode === 'redirect' && typeof res.payload === 'string') {
-        window.location.href = res.payload;
+        const safePayUrl = sanitizeSafeUrl(res.payload);
+        if (!safePayUrl || (!safePayUrl.startsWith('https://') && !safePayUrl.startsWith('http://'))) {
+          toast.error(t('common.errorGeneric'));
+          return;
+        }
+        setRedirectUrl(safePayUrl);
+        toast.info(t('orders.redirectingNotice'));
+        window.location.href = safePayUrl;
       }
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : t('common.errorGeneric'));
@@ -282,14 +359,18 @@ export function OrdersPage() {
       align: 'right',
       render: (row) => (
         <div className="inline-flex items-center gap-1.5">
-          <Button size="sm" variant="outline" onClick={() => openOrder(row.trade_no)}>
-            {t('orders.viewDetails')}
+          <Button
+            size="sm"
+            variant={row.status === 0 ? 'primary' : 'outline'}
+            onClick={() => openOrder(row.trade_no)}
+          >
+            {row.status === 0 ? t('dashboard.payNow') : t('orders.viewDetails')}
           </Button>
           {row.status === 0 ? (
             <Button
               size="sm"
               variant="ghost"
-              className="text-rose-600 hover:bg-rose-500/10 hover:text-rose-600"
+              className="text-rose-600 hover:bg-rose-500/10 hover:text-rose-600 dark:text-rose-400"
               onClick={() => setCancelTarget(row.trade_no)}
             >
               {t('common.cancel')}
@@ -332,6 +413,20 @@ export function OrdersPage() {
         rowKey={(r) => r.trade_no}
         loading={ordersQuery.isLoading}
         emptyTitle={t('orders.noOrders')}
+        emptyDescription={t('orders.noOrdersDesc')}
+        emptyAction={
+          statusFilter !== 'all' ? (
+            <Button variant="outline" size="sm" onClick={() => setStatusFilter('all')}>
+              {t('common.clearFilters')}
+            </Button>
+          ) : (
+            <Link to="/plans">
+              <Button variant="primary" leftIcon={<ShoppingBag className="h-4 w-4" />}>
+                {t('orders.browsePlans')}
+              </Button>
+            </Link>
+          )
+        }
         pagination={
           ordersQuery.data?.meta
             ? {
@@ -356,6 +451,9 @@ export function OrdersPage() {
           <PageLoader label={t('common.loading')} />
         ) : (
           <div className="space-y-5">
+            {/* Step Progress Indicator */}
+            <OrderProgressStepper status={orderDetail.status} />
+
             {/* Status Banner */}
             {orderDetail.status === 3 ? (
               <div className="flex items-start gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4 text-emerald-700 dark:text-emerald-300">
@@ -396,15 +494,18 @@ export function OrdersPage() {
                 </div>
               </div>
             ) : (
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
                 <span className="inline-flex items-center gap-2 font-medium">
-                  <Clock className="h-4 w-4" />
-                  {t('orders.waitingPayment')}
+                  <Clock className="h-4 w-4 shrink-0" />
+                  <span>{t('orders.waitingPayment')}</span>
+                  <span className="hidden text-[11px] opacity-80 sm:inline">
+                    · {t('orders.pollingStatus')}
+                  </span>
                 </span>
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="text-rose-600 hover:bg-rose-500/10"
+                  className="text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
                   onClick={() => setCancelTarget(orderDetail.trade_no)}
                 >
                   {t('orders.cancelOrder')}
@@ -413,8 +514,8 @@ export function OrdersPage() {
             )}
 
             {/* Product Info */}
-            <div className="space-y-2 rounded-xl border border-[var(--border-default)] p-4">
-              <div className="text-xs font-medium text-[var(--ink-muted)]">
+            <div className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-4">
+              <div className="text-xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
                 {t('orders.productInfo')}
               </div>
               <div className="flex justify-between text-sm">
@@ -436,8 +537,8 @@ export function OrdersPage() {
             </div>
 
             {/* Order Info Breakdown */}
-            <div className="space-y-2 rounded-xl border border-[var(--border-default)] p-4 text-sm">
-              <div className="text-xs font-medium text-[var(--ink-muted)]">
+            <div className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-4 text-sm">
+              <div className="text-xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
                 {t('orders.orderInfo')}
               </div>
               <div className="flex justify-between">
@@ -505,35 +606,40 @@ export function OrdersPage() {
                       {t('orders.paymentMethod')}
                     </div>
                     {gateways.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-[var(--border-default)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                      <div className="rounded-xl border border-dashed border-[var(--border-default)] p-4 text-center text-xs text-[var(--ink-muted)]">
                         {t('orders.noGateways')}
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         {gateways.map((gw) => {
                           const active = selectedGatewayId === gw.id;
                           const hasFee =
                             (gw.handling_fee_percent || 0) > 0 || (gw.handling_fee_fixed || 0) > 0;
+                          const feeParts: string[] = [];
+                          if (gw.handling_fee_percent) feeParts.push(`${gw.handling_fee_percent}%`);
+                          if (gw.handling_fee_fixed) {
+                            feeParts.push(formatCents(gw.handling_fee_fixed, currencySymbol));
+                          }
                           return (
                             <button
                               key={gw.id}
                               type="button"
                               onClick={() => setSelectedGatewayId(gw.id)}
                               className={cn(
-                                'flex items-center gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors cursor-pointer',
+                                'flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-all duration-150 cursor-pointer',
                                 active
-                                  ? 'border-[var(--ink-primary)] bg-[var(--surface-subtle)]/70'
-                                  : 'border-[var(--border-default)] bg-[var(--surface-card)] hover:border-[var(--border-strong)]',
+                                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/70 ring-1 ring-[var(--accent-primary)]/30'
+                                  : 'border-[var(--border-default)] bg-[var(--surface-card)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]/40',
                               )}
                             >
                               {gw.icon ? (
                                 <img
                                   src={gw.icon}
                                   alt={gw.name}
-                                  className="h-7 w-7 rounded-md object-contain"
+                                  className="h-8 w-8 shrink-0 rounded-lg border border-[var(--border-subtle)] bg-white object-contain p-1"
                                 />
                               ) : (
-                                <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
                                   <CreditCard className="h-4 w-4" />
                                 </div>
                               )}
@@ -541,15 +647,28 @@ export function OrdersPage() {
                                 <div className="truncate text-sm font-medium text-[var(--ink-primary)]">
                                   {gw.name}
                                 </div>
-                                {hasFee ? (
-                                  <div className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                                    +{gw.handling_fee_percent ? `${gw.handling_fee_percent}%` : ''}
-                                    {gw.handling_fee_percent && gw.handling_fee_fixed ? ' + ' : ''}
-                                    {gw.handling_fee_fixed
-                                      ? formatCents(gw.handling_fee_fixed, currencySymbol)
-                                      : ''}
-                                  </div>
-                                ) : null}
+                                <div
+                                  className={cn(
+                                    'text-[11px] tabular-nums',
+                                    hasFee
+                                      ? 'text-[var(--ink-muted)]'
+                                      : 'text-emerald-600 dark:text-emerald-400',
+                                  )}
+                                >
+                                  {hasFee
+                                    ? t('orders.feeDetail', { fee: `+${feeParts.join(' + ')}` })
+                                    : t('orders.feeFree')}
+                                </div>
+                              </div>
+                              <div
+                                className={cn(
+                                  'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors',
+                                  active
+                                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
+                                    : 'border-[var(--border-strong)]',
+                                )}
+                              >
+                                {active ? <Check className="h-3 w-3" /> : null}
                               </div>
                             </button>
                           );
@@ -557,6 +676,21 @@ export function OrdersPage() {
                       </div>
                     )}
                   </>
+                ) : null}
+
+                {redirectUrl ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/25 bg-sky-500/[0.06] px-3.5 py-2.5 text-xs text-sky-800 dark:text-sky-300">
+                    <span>{t('orders.redirectingNotice')}</span>
+                    <a href={redirectUrl} target="_blank" rel="noopener noreferrer">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        rightIcon={<ExternalLink className="h-3.5 w-3.5" />}
+                      >
+                        {t('orders.openPaymentPage')}
+                      </Button>
+                    </a>
+                  </div>
                 ) : null}
 
                 <Button
@@ -584,6 +718,7 @@ export function OrdersPage() {
         description={t('orders.qrModalHint')}
         value={qrPayload ?? ''}
         copyLabel={t('common.copy')}
+        fileName={`order-${activeTradeNo ?? 'payment'}-qr`}
       />
 
       {/* Cancel Order Confirm */}

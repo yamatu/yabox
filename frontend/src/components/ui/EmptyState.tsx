@@ -24,16 +24,16 @@ export function EmptyState({
         className,
       )}
     >
-      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--ink-muted)]">
+      <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)] text-[var(--ink-muted)] shadow-[var(--shadow-card)]">
         {icon ?? <Inbox className="h-5 w-5" />}
       </div>
-      <h4 className="mt-3.5 text-sm font-medium text-[var(--ink-primary)]">{title}</h4>
+      <h4 className="mt-3.5 text-sm font-semibold text-[var(--ink-primary)]">{title}</h4>
       {description ? (
-        <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--ink-muted)]">
+        <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[var(--ink-muted)]">
           {description}
         </p>
       ) : null}
-      {action ? <div className="mt-4">{action}</div> : null}
+      {action ? <div className="mt-4 flex flex-wrap items-center justify-center gap-2">{action}</div> : null}
     </div>
   );
 }

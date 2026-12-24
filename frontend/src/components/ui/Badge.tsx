@@ -10,12 +10,18 @@ export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 }
 
 const VARIANT_CLASSES: Record<BadgeVariant, string> = {
-  neutral: 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] border-transparent',
-  primary: 'bg-[var(--accent-soft)] text-[var(--accent-primary)] border-transparent',
-  success: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-transparent',
-  warning: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-transparent',
-  danger: 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-transparent',
-  info: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-transparent',
+  neutral:
+    'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] border-[var(--border-default)]/80',
+  primary:
+    'bg-[var(--accent-soft)] text-[var(--accent-primary)] border-[var(--accent-primary)]/20',
+  success:
+    'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border-emerald-500/20',
+  warning:
+    'bg-amber-500/10 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 border-amber-500/25',
+  danger:
+    'bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 border-rose-500/20',
+  info:
+    'bg-sky-500/10 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 border-sky-500/20',
 };
 
 const DOT_CLASSES: Record<BadgeVariant, string> = {

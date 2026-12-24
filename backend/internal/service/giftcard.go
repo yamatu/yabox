@@ -720,6 +720,31 @@ func (s *GiftCardService) Redeem(ctx context.Context, userID int64, rawCode, ipA
 		mult := calcFestivalMultiplier(tpl.SpecialConfig, nowUnix)
 		finalRewards := ApplyFestivalBonus(baseRewards, mult)
 
+		// Atomically claim the gift card code usage slot BEFORE mutating balances or plans,
+		// preventing concurrent double-redemption even on SQLite where FOR UPDATE is a no-op.
+		claimUpdates := map[string]any{
+			"usage_count": gorm.Expr("usage_count + 1"),
+			"user_id":     user.ID,
+			"used_at":     nowUnix,
+			"status": gorm.Expr(
+				"CASE WHEN usage_count + 1 >= max_usage THEN ? ELSE ? END",
+				model.GiftCardCodeUsed, model.GiftCardCodeUnused,
+			),
+			"updated_at": nowUnix,
+		}
+		if tpl.Type == model.GiftCardTypeMystery {
+			claimUpdates["actual_rewards"] = model.JSONMap(finalRewards)
+		}
+		claimRes := tx.Model(&model.GiftCardCode{}).
+			Where("id = ? AND status = ? AND usage_count < max_usage", code.ID, model.GiftCardCodeUnused).
+			Updates(claimUpdates)
+		if claimRes.Error != nil {
+			return claimRes.Error
+		}
+		if claimRes.RowsAffected == 0 {
+			return ErrCardInvalid("Gift card code has already been redeemed")
+		}
+
 		// Capture pre-redemption user plan info for audit log.
 		var userLevelAtUse *int
 		var planIDAtUse *int64
@@ -734,8 +759,9 @@ func (s *GiftCardService) Redeem(ctx context.Context, userID int64, rawCode, ipA
 		}
 
 		// Grant rewards to redeeming user.
-		if bal := mapInt64(finalRewards, "balance"); bal > 0 {
-			user.Balance += bal
+		balanceDelta := mapInt64(finalRewards, "balance")
+		if balanceDelta < 0 {
+			balanceDelta = 0
 		}
 		if dev := mapInt(finalRewards, "device_limit"); dev > 0 {
 			cur := 0
@@ -750,6 +776,7 @@ func (s *GiftCardService) Redeem(ctx context.Context, userID int64, rawCode, ipA
 		// Plan assignment (TYPE_PLAN or Mystery Box containing plan_id).
 		assignedPlanID := mapInt64(finalRewards, "plan_id")
 		var activePlan *model.Plan
+		var transferDelta int64
 		if assignedPlanID > 0 {
 			var p model.Plan
 			if err := tx.First(&p, assignedPlanID).Error; err != nil {
@@ -775,6 +802,7 @@ func (s *GiftCardService) Redeem(ctx context.Context, userID int64, rawCode, ipA
 			notifyUser = true
 		} else {
 			if addBytes := mapInt64(finalRewards, "transfer_enable"); addBytes > 0 {
+				transferDelta = addBytes
 				user.TransferEnable += addBytes
 				notifyUser = true
 			}
@@ -812,23 +840,30 @@ func (s *GiftCardService) Redeem(ctx context.Context, userID int64, rawCode, ipA
 			user.NextResetAt = s.trafficReset.CalcNextResetAt(ctx, &user, activePlan, now)
 		}
 
-		if err := tx.Model(&model.User{}).Where("id = ?", user.ID).Updates(map[string]any{
-			"balance":         user.Balance,
-			"plan_id":         user.PlanID,
-			"group_id":        user.GroupID,
-			"transfer_enable": user.TransferEnable,
-			"expired_at":      user.ExpiredAt,
-			"speed_limit":     user.SpeedLimit,
-			"device_limit":    user.DeviceLimit,
-			"next_reset_at":   user.NextResetAt,
-			"u":               user.U,
-			"d":               user.D,
-			"updated_at":      nowUnix,
-		}).Error; err != nil {
+		userUpdates := map[string]any{
+			"plan_id":       user.PlanID,
+			"group_id":      user.GroupID,
+			"expired_at":    user.ExpiredAt,
+			"speed_limit":   user.SpeedLimit,
+			"device_limit":  user.DeviceLimit,
+			"next_reset_at": user.NextResetAt,
+			"u":             user.U,
+			"d":             user.D,
+			"updated_at":    nowUnix,
+		}
+		if balanceDelta > 0 {
+			userUpdates["balance"] = gorm.Expr("balance + ?", balanceDelta)
+		}
+		if assignedPlanID > 0 {
+			userUpdates["transfer_enable"] = user.TransferEnable
+		} else if transferDelta > 0 {
+			userUpdates["transfer_enable"] = gorm.Expr("transfer_enable + ?", transferDelta)
+		}
+		if err := tx.Model(&model.User{}).Where("id = ?", user.ID).Updates(userUpdates).Error; err != nil {
 			return err
 		}
 
-		// Inviter share rewards (balance & transfer_enable).
+		// Inviter share rewards (atomic additive SQL updates for balance & transfer_enable).
 		var inviteRewards map[string]any
 		inviteRate := mapFloat64(tpl.Rewards, "invite_reward_rate")
 		if inviteRate <= 0 {
@@ -836,18 +871,18 @@ func (s *GiftCardService) Redeem(ctx context.Context, userID int64, rawCode, ipA
 		}
 		if inviteRate > 0 && inviteRate <= 1 && user.InviteUserID != nil && *user.InviteUserID > 0 {
 			var inviter model.User
-			if err := lockForUpdate(tx).First(&inviter, *user.InviteUserID).Error; err == nil {
+			if err := lockForUpdate(tx).Select("id").First(&inviter, *user.InviteUserID).Error; err == nil {
 				invBal := int64(math.Floor(float64(mapInt64(finalRewards, "balance")) * inviteRate))
 				invBytes := int64(math.Floor(float64(mapInt64(finalRewards, "transfer_enable")) * inviteRate))
 				if invBal > 0 || invBytes > 0 {
 					inviteRewards = map[string]any{}
 					invUpdates := map[string]any{"updated_at": nowUnix}
 					if invBal > 0 {
-						invUpdates["balance"] = inviter.Balance + invBal
+						invUpdates["balance"] = gorm.Expr("balance + ?", invBal)
 						inviteRewards["balance"] = invBal
 					}
 					if invBytes > 0 {
-						invUpdates["transfer_enable"] = inviter.TransferEnable + invBytes
+						invUpdates["transfer_enable"] = gorm.Expr("transfer_enable + ?", invBytes)
 						inviteRewards["transfer_enable"] = invBytes
 					}
 					if err := tx.Model(&model.User{}).Where("id = ?", inviter.ID).Updates(invUpdates).Error; err != nil {
@@ -855,20 +890,6 @@ func (s *GiftCardService) Redeem(ctx context.Context, userID int64, rawCode, ipA
 					}
 				}
 			}
-		}
-
-		// Update code usage_count & status.
-		code.UsageCount++
-		code.UserID = &user.ID
-		code.UsedAt = &nowUnix
-		if tpl.Type == model.GiftCardTypeMystery {
-			code.ActualRewards = model.JSONMap(finalRewards)
-		}
-		if code.UsageCount >= code.MaxUsage {
-			code.Status = model.GiftCardCodeUsed
-		}
-		if err := tx.Save(&code).Error; err != nil {
-			return err
 		}
 
 		// Insert immutable GiftCardUsage log.
@@ -896,6 +917,19 @@ func (s *GiftCardService) Redeem(ctx context.Context, userID int64, rawCode, ipA
 		}
 		if err := tx.Create(&usage).Error; err != nil {
 			return err
+		}
+
+		// Post-insert per-user limit guard (prevents concurrent redemptions across multiple codes from exceeding max_use_per_user).
+		if maxPerUser := mapInt(tpl.Limits, "max_use_per_user"); maxPerUser > 0 {
+			var postUsed int64
+			if err := tx.Model(&model.GiftCardUsage{}).
+				Where("template_id = ? AND user_id = ?", tpl.ID, user.ID).
+				Count(&postUsed).Error; err != nil {
+				return err
+			}
+			if int(postUsed) > maxPerUser {
+				return ErrCardInvalid("You have reached the redemption limit for this gift card")
+			}
 		}
 
 		res = GiftCardRedeemResult{

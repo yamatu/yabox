@@ -32,18 +32,20 @@ export function StatCard({
       type={onClick ? 'button' : undefined}
       onClick={onClick}
       className={cn(
-        'w-full rounded-xl border bg-[var(--surface-card)] p-5 text-left shadow-[var(--shadow-card)] transition-colors duration-150',
+        'w-full rounded-xl border bg-[var(--surface-card)] p-5 text-left shadow-[var(--shadow-card)] transition-all duration-150',
         highlight
-          ? 'border-amber-500/45 bg-amber-500/[0.02]'
+          ? 'border-amber-500/45 bg-amber-500/[0.04] dark:bg-amber-500/[0.06]'
           : 'border-[var(--border-default)]',
-        onClick ? 'cursor-pointer hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]/30' : '',
+        onClick
+          ? 'cursor-pointer hover:-translate-y-[1px] hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-card-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]'
+          : '',
         className,
       )}
     >
       <div className="flex items-center justify-between gap-3">
         <span className="text-xs font-medium text-[var(--ink-muted)]">{title}</span>
         {icon ? (
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
             {icon}
           </div>
         ) : null}
@@ -57,8 +59,8 @@ export function StatCard({
             className={cn(
               'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-medium tabular-nums',
               isPositive
-                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                : 'bg-rose-500/10 text-rose-700 dark:text-rose-400',
+                ? 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300',
             )}
           >
             {isPositive ? (

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -140,11 +141,13 @@ func (n *NotifyRequest) Params() map[string]string {
 // NotifyResult describes the outcome of verifying a payment gateway callback.
 // When Pending is true, the webhook MUST respond with AckBody (HTTP 200) WITHOUT marking the order paid.
 type NotifyResult struct {
-	TradeNo        string
-	CallbackNo     string
-	Pending        bool
-	AckBody        string
-	AckContentType string
+	TradeNo         string
+	CallbackNo      string
+	PaidAmountCents *int64 // optional verified callback amount in integer cents
+	Currency        string // optional verified callback currency code (e.g. "CNY", "USD")
+	Pending         bool
+	AckBody         string
+	AckContentType  string
 }
 
 // Driver defines the pluggable payment gateway contract.
@@ -579,6 +582,35 @@ func cfgString(cfg map[string]any, keys ...string) string {
 // formatCentsYuan converts integer minor units (cents) into a 2-decimal major string (e.g. 1999 -> "19.99").
 func formatCentsYuan(cents int64) string {
 	return fmt.Sprintf("%.2f", float64(cents)/100.0)
+}
+
+// parseMajorAmountToCents parses a decimal major-unit amount string (e.g. "19.99") into integer cents.
+// Returns (nil, true) when raw is empty; (nil, false) when non-empty and invalid or negative.
+func parseMajorAmountToCents(raw string) (*int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, true
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return nil, false
+	}
+	cents := int64(math.Round(v * 100.0))
+	return &cents, true
+}
+
+// parseMinorCents parses an integer minor-unit amount string (e.g. "1999") into integer cents.
+// Returns (nil, true) when raw is empty; (nil, false) when non-empty and invalid or negative.
+func parseMinorCents(raw string) (*int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, true
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v < 0 {
+		return nil, false
+	}
+	return &v, true
 }
 
 // sortedQueryString joins non-empty key=value pairs in ASCII key order, optionally excluding keys.

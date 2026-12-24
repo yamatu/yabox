@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -9,6 +9,7 @@ import {
   Search,
   Send,
   User,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -56,10 +57,19 @@ export function TicketsPage() {
 
   const [statusTab, setStatusTab] = useState<'0' | '1'>('0');
   const [levelFilter, setLevelFilter] = useState<TicketLevel | ''>('');
+  const [onlyAwaiting, setOnlyAwaiting] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [replyText, setReplyText] = useState('');
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch(searchInput);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   // Side inspector drawer for user / traffic context
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -78,7 +88,17 @@ export function TicketsPage() {
     refetchInterval: 5_000,
   });
 
-  const cases = casesQuery.data?.items ?? [];
+  const rawCases = casesQuery.data?.items ?? [];
+  const awaitingCount = useMemo(
+    () => rawCases.filter((c) => c.status === 0 && c.reply_status === 0).length,
+    [rawCases],
+  );
+  const cases = useMemo(() => {
+    if (statusTab === '0' && onlyAwaiting) {
+      return rawCases.filter((c) => c.reply_status === 0);
+    }
+    return rawCases;
+  }, [rawCases, statusTab, onlyAwaiting]);
 
   useEffect(() => {
     if (!selectedId && cases.length > 0) {
@@ -139,7 +159,15 @@ export function TicketsPage() {
 
   return (
     <div className="space-y-5">
-      <ConsolePageHeader title={t('tickets.title')} description={t('tickets.desc')} />
+      <ConsolePageHeader
+        title={t('tickets.title')}
+        description={t('tickets.desc')}
+        actions={
+          <Badge variant="success" size="sm" dot>
+            {t('tickets.autoSync')}
+          </Badge>
+        }
+      />
 
       <div className="grid min-h-[640px] grid-cols-1 overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--surface-card)] lg:grid-cols-12">
         {/* Left Queue Sidebar */}
@@ -151,6 +179,7 @@ export function TicketsPage() {
                 onChange={(v) => {
                   setStatusTab(v);
                   setSelectedId(null);
+                  if (v === '1') setOnlyAwaiting(false);
                 }}
                 items={[
                   { key: '0', label: t('tickets.open') },
@@ -174,15 +203,53 @@ export function TicketsPage() {
               />
             </div>
 
+            {statusTab === '0' ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOnlyAwaiting((prev) => !prev)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                    onlyAwaiting
+                      ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      : 'border-[var(--border-default)] bg-[var(--surface-subtle)]/40 text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]',
+                  )}
+                >
+                  <span>{t('tickets.onlyAwaiting')}</span>
+                  {awaitingCount > 0 ? (
+                    <span className="rounded-full bg-amber-500/20 px-1.5 font-mono text-[10px] font-semibold tabular-nums">
+                      {awaitingCount}
+                    </span>
+                  ) : null}
+                </button>
+              </div>
+            ) : null}
+
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
               <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setSearch(searchInput);
+                }}
                 placeholder={t('tickets.search')}
-                className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/50 pl-8 pr-3 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
+                className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/50 pl-8 pr-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
               />
+              {searchInput ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    setSearch('');
+                  }}
+                  aria-label={t('common.clearSearch')}
+                  className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -361,7 +428,28 @@ export function TicketsPage() {
               </div>
 
               {/* Composer */}
-              <div className="border-t border-[var(--border-default)] bg-[var(--surface-card)] p-4">
+              <div className="space-y-2.5 border-t border-[var(--border-default)] bg-[var(--surface-card)] p-4">
+                {activeCase.status === 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-[var(--ink-muted)]">{t('tickets.quickReplies')}</span>
+                    {(
+                      ['tickets.canned1', 'tickets.canned2', 'tickets.canned3'] as const
+                    ).map((key) => {
+                      const snippet = t(key);
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setReplyText(snippet)}
+                          className="max-w-[230px] truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-subtle)]/50 px-2 py-0.5 text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-primary)]/40 hover:text-[var(--accent-primary)] cursor-pointer"
+                          title={snippet}
+                        >
+                          {snippet}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
                 <div className="flex items-end gap-2">
                   <textarea
                     rows={2}

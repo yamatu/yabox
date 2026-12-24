@@ -1,6 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -21,6 +23,8 @@ import {
   reorderPlans,
   updatePlan,
 } from '@/api/console';
+import { cn } from '@/lib/cn';
+import { runtime } from '@/lib/runtime';
 import {
   Badge,
   Button,
@@ -55,12 +59,16 @@ import { useOpsT } from './consoleI18nOps';
 
 export function PlansPage() {
   const { t, periodLabel } = useOpsT();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currency = useCurrencySymbol();
+  const basePath = runtime.consolePrefix.replace(/\/+$/, '');
 
   const [sortMode, setSortMode] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'selling' | 'paused' | 'hidden'>('all');
   const [orderedPlans, setOrderedPlans] = useState<ConsolePlanDTO[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<ConsolePlanDTO | null>(null);
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   // Create / Edit modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -152,6 +160,7 @@ export function PlansPage() {
     setEditing(plan);
     setForceUpdate(false);
     setBaseMonthly('');
+    setFormErrors({});
     if (plan) {
       setName(plan.name);
       setGroupId(String(plan.group_id));
@@ -214,11 +223,25 @@ export function PlansPage() {
     }));
   };
 
-  const handleSave = () => {
-    if (!name.trim() || !groupId) {
+  const handleSave = (e?: FormEvent) => {
+    e?.preventDefault();
+    const errs: Record<string, string> = {};
+    if (!name.trim()) {
+      errs.name = t('plans.nameRequired');
+    }
+    if (!groupId) {
+      errs.groupId = t('plans.groupRequired');
+    }
+    const parsedGb = Number(transferGb);
+    if (transferGb.trim() === '' || !Number.isFinite(parsedGb) || parsedGb < 0) {
+      errs.transferGb = t('plans.quotaInvalid');
+    }
+    if (Object.keys(errs).length > 0) {
+      setFormErrors(errs);
       toast.error(t('plans.requiredFields'));
       return;
     }
+    setFormErrors({});
     const prices: PlanPrices = {};
     for (const p of ALL_PERIOD_KEYS) {
       const c = majorInputToCents(priceInputs[p]);
@@ -229,7 +252,7 @@ export function PlansPage() {
       group_id: Number(groupId),
       name: name.trim(),
       content: content.trim() || null,
-      transfer_enable: Number(transferGb) || 0,
+      transfer_enable: parsedGb,
       speed_limit: speedLimit.trim() ? Number(speedLimit) : null,
       device_limit: deviceLimit.trim() ? Number(deviceLimit) : null,
       capacity_limit: capacityLimit.trim() ? Number(capacityLimit) : null,
@@ -371,12 +394,21 @@ export function PlansPage() {
       align: 'right',
       render: (p) => (
         <div className="flex items-center justify-end gap-1">
-          <Button size="icon" variant="ghost" onClick={() => openModal(p)} className="h-8 w-8">
+          <Button
+            size="icon"
+            variant="ghost"
+            title={t('common.edit')}
+            aria-label={t('common.edit')}
+            onClick={() => openModal(p)}
+            className="h-8 w-8"
+          >
             <Edit3 className="h-3.5 w-3.5" />
           </Button>
           <Button
             size="icon"
             variant="ghost"
+            title={t('common.delete')}
+            aria-label={t('common.delete')}
             onClick={() => setDeleteTarget(p)}
             className="h-8 w-8 text-rose-600"
           >
@@ -387,7 +419,15 @@ export function PlansPage() {
     },
   ];
 
-  const rows = sortMode ? orderedPlans : (plansQuery.data ?? []);
+  const allPlans = plansQuery.data ?? [];
+  const filteredPlans = useMemo(() => {
+    if (statusFilter === 'selling') return allPlans.filter((p) => p.sell && p.show);
+    if (statusFilter === 'paused') return allPlans.filter((p) => !p.sell);
+    if (statusFilter === 'hidden') return allPlans.filter((p) => !p.show);
+    return allPlans;
+  }, [allPlans, statusFilter]);
+
+  const rows = sortMode ? orderedPlans : filteredPlans;
 
   return (
     <div className="space-y-6">
@@ -442,6 +482,64 @@ export function PlansPage() {
         searchable={!sortMode}
         searchPlaceholder={t('plans.search')}
         emptyTitle={t('plans.empty')}
+        emptyDescription={t('plans.emptyDesc')}
+        emptyAction={
+          !sortMode ? (
+            <Button
+              size="sm"
+              onClick={() => openModal(null)}
+              leftIcon={<Plus className="h-3.5 w-3.5" />}
+            >
+              {t('plans.addPlan')}
+            </Button>
+          ) : undefined
+        }
+        toolbar={
+          !sortMode ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: 'all', label: t('plans.filterAll'), count: allPlans.length },
+                  {
+                    key: 'selling',
+                    label: t('plans.filterSelling'),
+                    count: allPlans.filter((p) => p.sell && p.show).length,
+                  },
+                  {
+                    key: 'paused',
+                    label: t('plans.filterPaused'),
+                    count: allPlans.filter((p) => !p.sell).length,
+                  },
+                  {
+                    key: 'hidden',
+                    label: t('plans.filterHidden'),
+                    count: allPlans.filter((p) => !p.show).length,
+                  },
+                ] as const
+              ).map((chip) => {
+                const active = statusFilter === chip.key;
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={() => setStatusFilter(chip.key)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                      active
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                        : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]',
+                    )}
+                  >
+                    <span>{chip.label}</span>
+                    <span className="font-mono text-[11px] opacity-75 tabular-nums">
+                      {chip.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : undefined
+        }
       />
 
       {/* Plan Create / Edit Modal */}
@@ -459,13 +557,34 @@ export function PlansPage() {
             <Button variant="outline" onClick={() => setModalOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button loading={saveMut.isPending} onClick={handleSave}>
+            <Button loading={saveMut.isPending} onClick={() => handleSave()}>
               {editing ? t('plans.updateBtn') : t('plans.createBtn')}
             </Button>
           </>
         }
       >
-        <div className="space-y-5">
+        <form onSubmit={handleSave} className="space-y-5">
+          {!groupsQuery.isLoading && (groupsQuery.data ?? []).length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+              <span className="inline-flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {t('plans.noGroupsHint')}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setModalOpen(false);
+                  navigate(`${basePath}/groups-routes`);
+                }}
+                className="h-7 text-xs"
+              >
+                {t('plans.goCreateGroup')}
+              </Button>
+            </div>
+          ) : null}
+
           <div className="space-y-3">
             <div className="text-xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
               {t('plans.sectionBasics')}
@@ -475,14 +594,22 @@ export function PlansPage() {
                 label={t('plans.name')}
                 required
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                error={formErrors.name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setFormErrors((prev) => ({ ...prev, name: '' }));
+                }}
                 placeholder={t('plans.namePlaceholder')}
               />
               <Select
                 label={t('plans.group')}
                 required
                 value={groupId}
-                onChange={(e) => setGroupId(e.target.value)}
+                error={formErrors.groupId}
+                onChange={(e) => {
+                  setGroupId(e.target.value);
+                  setFormErrors((prev) => ({ ...prev, groupId: '' }));
+                }}
                 options={(groupsQuery.data ?? []).map((g) => ({
                   value: String(g.id),
                   label: `#${g.id} ${g.name}`,
@@ -494,7 +621,11 @@ export function PlansPage() {
                 min={0}
                 required
                 value={transferGb}
-                onChange={(e) => setTransferGb(e.target.value)}
+                error={formErrors.transferGb}
+                onChange={(e) => {
+                  setTransferGb(e.target.value);
+                  setFormErrors((prev) => ({ ...prev, transferGb: '' }));
+                }}
               />
               <Input
                 label={t('plans.speedLimit')}
@@ -671,7 +802,8 @@ export function PlansPage() {
               />
             </div>
           ) : null}
-        </div>
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
       <ConfirmDialog

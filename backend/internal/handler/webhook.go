@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"yabox/internal/config"
+	"yabox/internal/model"
 	"yabox/internal/payment"
 	"yabox/internal/service"
 	"yabox/internal/stealth"
@@ -79,9 +80,41 @@ func (h *WebhookHandler) PaymentNotify(c *gin.Context) {
 			c.String(http.StatusBadRequest, "fail")
 			return
 		}
-		if err := h.services.Order.Paid(ctx, result.TradeNo, result.CallbackNo); err != nil {
-			c.String(http.StatusInternalServerError, "fail")
+		order, err := h.services.Order.GetByTradeNo(ctx, result.TradeNo, nil)
+		if err != nil || order == nil {
+			c.String(http.StatusBadRequest, "fail")
 			return
+		}
+		// Idempotent replay: already settled orders ACK cleanly without re-running settlement.
+		if order.Status != model.OrderStatusCompleted {
+			// Verify the callback gateway matches the order's selected gateway if already bound.
+			if order.PaymentID != nil && *order.PaymentID > 0 && *order.PaymentID != gw.ID {
+				c.String(http.StatusBadRequest, "fail")
+				return
+			}
+			// Verify callback paid amount covers order total + handling fee when reported by gateway.
+			if result.PaidAmountCents != nil {
+				expectedCents := order.TotalAmount
+				if order.HandlingAmount != nil && *order.HandlingAmount > 0 {
+					expectedCents += *order.HandlingAmount
+				}
+				if *result.PaidAmountCents < expectedCents {
+					c.String(http.StatusBadRequest, "fail")
+					return
+				}
+			}
+			// Verify callback currency matches configured gateway/site currency when reported by gateway.
+			if cur := strings.ToUpper(strings.TrimSpace(result.Currency)); cur != "" {
+				expectedCur := expectedGatewayCurrency(gw.Config, h.services.Setting.GetString(ctx, "currency", "CNY"))
+				if expectedCur != "" && !strings.EqualFold(cur, expectedCur) {
+					c.String(http.StatusBadRequest, "fail")
+					return
+				}
+			}
+			if err := h.services.Order.Paid(ctx, result.TradeNo, result.CallbackNo); err != nil {
+				c.String(http.StatusInternalServerError, "fail")
+				return
+			}
 		}
 	}
 
@@ -129,4 +162,15 @@ func (h *WebhookHandler) TelegramWebhook(c *gin.Context) {
 
 	_ = h.services.Telegram.HandleWebhook(ctx, &update)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func expectedGatewayCurrency(cfg model.JSONMap, siteDefault string) string {
+	for _, k := range []string{"coinpayments_currency", "coinbase_currency", "btcpay_currency", "mgate_source_currency"} {
+		if v, ok := cfg[k]; ok && v != nil {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.ToUpper(strings.TrimSpace(s))
+			}
+		}
+	}
+	return strings.ToUpper(strings.TrimSpace(siteDefault))
 }

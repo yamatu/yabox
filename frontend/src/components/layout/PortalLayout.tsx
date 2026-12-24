@@ -23,7 +23,7 @@ import { cn } from '@/lib/cn';
 import { runtime } from '@/lib/runtime';
 import { useT } from '@/i18n';
 import { useSessionStore } from '@/stores/session';
-import { ConfirmDialog, formatCents } from '@/components/ui';
+import { Badge, ConfirmDialog, formatCents } from '@/components/ui';
 import { BrandMark, LocaleSwitcher, ThemeSwitcher, UserAvatar } from './TopControls';
 
 interface NavItem {
@@ -99,6 +99,20 @@ export function PortalLayout({ children }: PortalLayoutProps) {
     }
   }, [bootstrap, loadBootstrap, token, cookieAuthenticated, profile, refreshProfile]);
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileOpen]);
+
   const brandName = bootstrap?.brand?.name || t('common.portal');
   const currencySymbol = bootstrap?.brand?.currency_symbol || '$';
   const isOperator = role === 'admin' || role === 'staff';
@@ -133,7 +147,7 @@ export function PortalLayout({ children }: PortalLayoutProps) {
             type="button"
             onClick={() => setMobileOpen(false)}
             aria-label={t('common.close')}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -143,7 +157,7 @@ export function PortalLayout({ children }: PortalLayoutProps) {
             onClick={() => setCollapsed((c) => !c)}
             aria-label={t('nav.toggleSidebar')}
             title={t('nav.toggleSidebar')}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
           >
             {collapsed ? (
               <PanelLeftOpen className="h-4 w-4" />
@@ -154,11 +168,11 @@ export function PortalLayout({ children }: PortalLayoutProps) {
         )}
       </div>
 
-      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label={t('common.portal')}>
         {PORTAL_NAV.map((group, idx) => (
           <div key={group.groupKey ?? `top-${idx}`} className="space-y-0.5">
             {group.groupKey && (isMobile || !collapsed) ? (
-              <div className="px-2.5 pb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+              <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
                 {t(group.groupKey)}
               </div>
             ) : null}
@@ -170,16 +184,33 @@ export function PortalLayout({ children }: PortalLayoutProps) {
                 title={!isMobile && collapsed ? t(labelKey) : undefined}
                 className={({ isActive }) =>
                   cn(
-                    'flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors',
+                    'group relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-all duration-150',
                     !isMobile && collapsed ? 'justify-center px-2' : '',
                     isActive
-                      ? 'bg-[var(--surface-subtle)] font-medium text-[var(--ink-primary)]'
-                      : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]/60 hover:text-[var(--ink-primary)]',
+                      ? 'bg-[var(--accent-soft)] font-medium text-[var(--ink-primary)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--ink-primary)]',
                   )
                 }
               >
-                <Icon className="h-4 w-4 shrink-0 opacity-80" />
-                {isMobile || !collapsed ? <span className="truncate">{t(labelKey)}</span> : null}
+                {({ isActive }) => (
+                  <>
+                    {isActive && (isMobile || !collapsed) ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1/2 left-0.5 h-4 w-[3px] -translate-y-1/2 rounded-full bg-[var(--accent-primary)]"
+                      />
+                    ) : null}
+                    <Icon
+                      className={cn(
+                        'h-4 w-4 shrink-0 transition-colors',
+                        isActive
+                          ? 'text-[var(--accent-primary)]'
+                          : 'opacity-75 group-hover:opacity-100',
+                      )}
+                    />
+                    {isMobile || !collapsed ? <span className="truncate">{t(labelKey)}</span> : null}
+                  </>
+                )}
               </NavLink>
             ))}
           </div>
@@ -192,7 +223,7 @@ export function PortalLayout({ children }: PortalLayoutProps) {
               onClick={() => isMobile && setMobileOpen(false)}
               title={!isMobile && collapsed ? t('nav.operatorConsole') : undefined}
               className={cn(
-                'flex items-center gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-2.5 py-2 text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)]',
+                'flex items-center gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-2.5 py-2 text-[13px] font-medium text-[var(--ink-primary)] transition-all duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]',
                 !isMobile && collapsed ? 'justify-center px-2' : '',
               )}
             >
@@ -207,7 +238,11 @@ export function PortalLayout({ children }: PortalLayoutProps) {
 
       {profile && (isMobile || !collapsed) ? (
         <div className="border-t border-[var(--border-default)] p-3">
-          <div className="rounded-lg bg-[var(--surface-subtle)]/70 px-3 py-2.5">
+          <Link
+            to="/profile"
+            onClick={() => isMobile && setMobileOpen(false)}
+            className="block rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/65 px-3 py-2.5 transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-subtle)]"
+          >
             <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
               <span className="inline-flex items-center gap-1.5">
                 <Wallet className="h-3.5 w-3.5" />
@@ -220,7 +255,7 @@ export function PortalLayout({ children }: PortalLayoutProps) {
             <div className="mt-1.5 truncate text-[11px] text-[var(--ink-muted)]">
               {profile.email}
             </div>
-          </div>
+          </Link>
         </div>
       ) : null}
     </div>
@@ -240,12 +275,12 @@ export function PortalLayout({ children }: PortalLayoutProps) {
 
       {/* Mobile Drawer */}
       {mobileOpen ? (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true">
           <div
-            className="fixed inset-0 bg-black/40 backdrop-blur-[2px]"
+            className="ui-fade-in fixed inset-0 bg-black/50 backdrop-blur-[3px]"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative z-10 h-full w-64 max-w-[82vw] border-r border-[var(--border-default)] bg-[var(--surface-card)] shadow-[var(--shadow-elevated)]">
+          <aside className="ui-slide-in-left relative z-10 h-full w-64 max-w-[82vw] border-r border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)]">
             {renderSidebarContent(true)}
           </aside>
         </div>
@@ -254,22 +289,22 @@ export function PortalLayout({ children }: PortalLayoutProps) {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface-card)]/85 px-4 backdrop-blur-md lg:px-6">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label={t('nav.openMenu')}
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-default)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] lg:hidden cursor-pointer"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] lg:hidden cursor-pointer"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="lg:hidden">
+            <div className="min-w-0 lg:hidden">
               <BrandMark name={brandName} logoUrl={bootstrap?.brand?.logo_url} />
             </div>
             {profile ? (
               <Link
                 to="/plans"
-                className="hidden items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:inline-flex"
+                className="hidden items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-all duration-150 hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:inline-flex"
               >
                 <Wallet className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                 <span className="tabular-nums">{formatCents(profile.balance, currencySymbol)}</span>
@@ -277,13 +312,13 @@ export function PortalLayout({ children }: PortalLayoutProps) {
             ) : null}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <LocaleSwitcher />
             <ThemeSwitcher />
             <div className="mx-1 hidden h-4 w-px bg-[var(--border-default)] sm:block" />
             <Link
               to="/profile"
-              className="hidden items-center gap-2 rounded-lg px-2 py-1 transition-colors hover:bg-[var(--surface-subtle)] sm:flex"
+              className="hidden items-center gap-2 rounded-lg border border-transparent px-2 py-1 transition-all duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-subtle)]/70 sm:flex"
             >
               <UserAvatar email={profile?.email} />
               {profile?.email ? (
@@ -291,13 +326,18 @@ export function PortalLayout({ children }: PortalLayoutProps) {
                   {profile.email}
                 </span>
               ) : null}
+              {isOperator ? (
+                <Badge variant="primary" size="sm">
+                  {t('common.operator')}
+                </Badge>
+              ) : null}
             </Link>
             <button
               type="button"
               onClick={() => setSignOutOpen(true)}
               aria-label={t('common.signOut')}
               title={t('common.signOut')}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-rose-500/10 hover:text-rose-600 cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
             </button>

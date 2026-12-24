@@ -217,10 +217,14 @@ func (p *Plan) SetPricesFromCents(cents map[string]int64) {
 	p.Prices = out
 }
 
-// TransferEnableBytes converts TransferEnable (stored in GiB) into bytes.
+// TransferEnableBytes converts TransferEnable (stored in GiB) into bytes safely without int64 overflow.
 func (p *Plan) TransferEnableBytes() int64 {
 	if p.TransferEnable == nil || *p.TransferEnable <= 0 {
 		return 0
+	}
+	const maxSafeGiB = math.MaxInt64 / (1 << 30)
+	if *p.TransferEnable > maxSafeGiB {
+		return math.MaxInt64
 	}
 	return *p.TransferEnable * (1 << 30)
 }

@@ -13,7 +13,7 @@ COPY frontend/ ./
 RUN pnpm build
 
 # Stage 2: Build Static Go Binary (CGO_ENABLED=0, pure-Go SQLite/MySQL/Postgres)
-FROM golang:1.25-alpine AS backend-builder
+FROM golang:1.26-alpine AS backend-builder
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
@@ -30,7 +30,7 @@ RUN apk add --no-cache ca-certificates tzdata \
 
 WORKDIR /app
 COPY --from=backend-builder --chown=10001:10001 /out/yabox /usr/local/bin/yabox
-RUN ln -s /usr/local/bin/yabox /app/yabox
+RUN chmod 555 /usr/local/bin/yabox && ln -s /usr/local/bin/yabox /app/yabox
 COPY --from=frontend-builder --chown=10001:10001 /src/frontend/dist /app/web
 COPY --chown=10001:10001 deploy/config.example.yaml /app/config.example.yaml
 

@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Eye, Plus, RotateCcw, XCircle } from 'lucide-react';
+import { CheckCircle2, Eye, Plus, RotateCcw, Search, X, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   assignOrder,
@@ -12,6 +12,7 @@ import {
   markOrderPaid,
   updateOrderCommission,
 } from '@/api/console';
+import { cn } from '@/lib/cn';
 import {
   Badge,
   Button,
@@ -38,6 +39,7 @@ import {
 import type { ConsoleOrderDTO } from '@/types/console';
 import {
   ConsolePageHeader,
+  centsToMajorInput,
   majorInputToCents,
   showErrorToast,
   useCurrencySymbol,
@@ -75,9 +77,11 @@ export function OrdersPage() {
   const currency = useCurrencySymbol();
   const [searchParams] = useSearchParams();
 
+  const initialQ = searchParams.get('q') ?? '';
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePersistedPageSize('console.pageSize.orders', 20);
-  const [search, setSearch] = useState(searchParams.get('q') ?? '');
+  const [searchInput, setSearchInput] = useState(initialQ);
+  const [search, setSearch] = useState(initialQ);
   const [userIdFilter, setUserIdFilter] = useState(searchParams.get('user_id') ?? '');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | ''>(() => {
     const raw = searchParams.get('status');
@@ -91,6 +95,16 @@ export function OrdersPage() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch((prev) => {
+        if (prev !== searchInput) setPage(1);
+        return searchInput;
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
   // Modals
   const [detailId, setDetailId] = useState<string | null>(null);
   const [markPaidTarget, setMarkPaidTarget] = useState<ConsoleOrderDTO | null>(null);
@@ -103,6 +117,7 @@ export function OrdersPage() {
   const [assignPlanId, setAssignPlanId] = useState('');
   const [assignPeriod, setAssignPeriod] = useState<PeriodKey>('monthly');
   const [assignAmount, setAssignAmount] = useState('');
+  const [assignErrors, setAssignErrors] = useState<Record<string, string>>({});
 
   const hasFilters = Boolean(
     userIdFilter || statusFilter !== '' || typeFilter !== '' || commFilter !== '' || startDate || endDate,
@@ -349,6 +364,55 @@ export function OrdersPage() {
     },
   ];
 
+  const openAssignModal = () => {
+    const firstPlan = plansQuery.data?.[0];
+    const nextPlanId = firstPlan ? String(firstPlan.id) : '';
+    const defaultPrice = firstPlan?.prices?.[assignPeriod];
+    setAssignPlanId(nextPlanId);
+    setAssignAmount(typeof defaultPrice === 'number' ? centsToMajorInput(defaultPrice) : '');
+    setAssignErrors({});
+    setAssignOpen(true);
+  };
+
+  const handleAssignSubmit = (e?: FormEvent) => {
+    e?.preventDefault();
+    const errs: Record<string, string> = {};
+    if (!assignEmail.trim() || !assignEmail.includes('@')) {
+      errs.email = t('orders.emailInvalid');
+    }
+    if (!assignPlanId) {
+      errs.planId = t('orders.planRequired');
+    }
+    const amountCents = majorInputToCents(assignAmount);
+    if (amountCents === null) {
+      errs.amount = t('orders.amountInvalid');
+    }
+    if (Object.keys(errs).length > 0) {
+      setAssignErrors(errs);
+      return;
+    }
+    setAssignErrors({});
+    assignMut.mutate({
+      email: assignEmail.trim(),
+      plan_id: Number(assignPlanId),
+      period: assignPeriod,
+      total_amount: amountCents!,
+    });
+  };
+
+  const activeQuickChip =
+    statusFilter === 0 && commFilter === ''
+      ? 'pending'
+      : statusFilter === 3 && commFilter === ''
+        ? 'completed'
+        : statusFilter === 2 && commFilter === ''
+          ? 'cancelled'
+          : statusFilter === 3 && commFilter === 0
+            ? 'pending_comm'
+            : statusFilter === '' && commFilter === ''
+              ? 'all'
+              : 'custom';
+
   const d = detailQuery.data;
 
   return (
@@ -359,10 +423,7 @@ export function OrdersPage() {
         actions={
           <Button
             size="sm"
-            onClick={() => {
-              setAssignPlanId(plansQuery.data?.[0] ? String(plansQuery.data[0].id) : '');
-              setAssignOpen(true);
-            }}
+            onClick={openAssignModal}
             leftIcon={<Plus className="h-3.5 w-3.5" />}
           >
             {t('orders.assignBtn')}
@@ -370,19 +431,144 @@ export function OrdersPage() {
         }
       />
 
+      {/* Quick Status Chips + Debounced Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative min-w-[240px] flex-1 max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                setSearch(searchInput);
+                setPage(1);
+              }
+            }}
+            placeholder={t('orders.search')}
+            className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] pl-9 pr-8 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/80 transition-colors focus:border-[var(--ink-primary)]/45 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/15"
+          />
+          {searchInput ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchInput('');
+                setSearch('');
+                setPage(1);
+              }}
+              aria-label={t('common.clearSearch')}
+              className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              {
+                key: 'all',
+                label: t('orders.quickAll'),
+                apply: () => {
+                  setStatusFilter('');
+                  setCommFilter('');
+                },
+              },
+              {
+                key: 'pending',
+                label: t('orders.quickPending'),
+                apply: () => {
+                  setStatusFilter(0);
+                  setCommFilter('');
+                },
+              },
+              {
+                key: 'completed',
+                label: t('orders.quickCompleted'),
+                apply: () => {
+                  setStatusFilter(3);
+                  setCommFilter('');
+                },
+              },
+              {
+                key: 'cancelled',
+                label: t('orders.quickCancelled'),
+                apply: () => {
+                  setStatusFilter(2);
+                  setCommFilter('');
+                },
+              },
+              {
+                key: 'pending_comm',
+                label: t('orders.quickPendingComm'),
+                apply: () => {
+                  setStatusFilter(3);
+                  setCommFilter(0);
+                },
+              },
+            ] as const
+          ).map((chip) => {
+            const active = activeQuickChip === chip.key;
+            return (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() => {
+                  chip.apply();
+                  setPage(1);
+                }}
+                className={cn(
+                  'rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  active
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                    : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]',
+                )}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <DataTable
         data={ordersQuery.data?.items ?? []}
         columns={columns}
         rowKey={(o) => o.trade_no}
         loading={ordersQuery.isLoading}
-        searchable
-        searchValue={search}
-        onSearchChange={(q) => {
-          setSearch(q);
-          setPage(1);
-        }}
-        searchPlaceholder={t('orders.search')}
         emptyTitle={t('orders.empty')}
+        emptyDescription={t('orders.emptyDesc')}
+        emptyAction={
+          hasFilters || search ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setSearchInput('');
+                setSearch('');
+                setUserIdFilter('');
+                setStatusFilter('');
+                setTypeFilter('');
+                setCommFilter('');
+                setStartDate('');
+                setEndDate('');
+                setPage(1);
+              }}
+              leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+            >
+              {t('common.clearAll')}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              onClick={openAssignModal}
+              leftIcon={<Plus className="h-3.5 w-3.5" />}
+            >
+              {t('orders.assignBtn')}
+            </Button>
+          )
+        }
         pagination={
           ordersQuery.data
             ? {
@@ -640,41 +826,40 @@ export function OrdersPage() {
             <Button variant="outline" onClick={() => setAssignOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button
-              loading={assignMut.isPending}
-              onClick={() => {
-                const amountCents = majorInputToCents(assignAmount);
-                if (!assignEmail.trim() || !assignPlanId || amountCents === null) {
-                  toast.error(t('orders.assignRequired'));
-                  return;
-                }
-                assignMut.mutate({
-                  email: assignEmail.trim(),
-                  plan_id: Number(assignPlanId),
-                  period: assignPeriod,
-                  total_amount: amountCents,
-                });
-              }}
-            >
+            <Button loading={assignMut.isPending} onClick={() => handleAssignSubmit()}>
               {t('orders.assignSubmit')}
             </Button>
           </>
         }
       >
-        <div className="space-y-4">
+        <form onSubmit={handleAssignSubmit} className="space-y-4">
           <Input
             label={t('orders.userEmail')}
             type="email"
             required
             value={assignEmail}
-            onChange={(e) => setAssignEmail(e.target.value)}
+            error={assignErrors.email}
+            onChange={(e) => {
+              setAssignEmail(e.target.value);
+              setAssignErrors((prev) => ({ ...prev, email: '' }));
+            }}
             placeholder="user@example.com"
           />
           <Select
             label={t('orders.plan')}
             required
             value={assignPlanId}
-            onChange={(e) => setAssignPlanId(e.target.value)}
+            error={assignErrors.planId}
+            onChange={(e) => {
+              const nextId = e.target.value;
+              setAssignPlanId(nextId);
+              const plan = (plansQuery.data ?? []).find((p) => String(p.id) === nextId);
+              const priceCents = plan?.prices?.[assignPeriod];
+              if (typeof priceCents === 'number') {
+                setAssignAmount(centsToMajorInput(priceCents));
+              }
+              setAssignErrors((prev) => ({ ...prev, planId: '' }));
+            }}
             options={(plansQuery.data ?? []).map((p) => ({
               value: String(p.id),
               label: `#${p.id} ${p.name}`,
@@ -683,7 +868,15 @@ export function OrdersPage() {
           <Select
             label={t('orders.period')}
             value={assignPeriod}
-            onChange={(e) => setAssignPeriod(e.target.value as PeriodKey)}
+            onChange={(e) => {
+              const nextPeriod = e.target.value as PeriodKey;
+              setAssignPeriod(nextPeriod);
+              const plan = (plansQuery.data ?? []).find((p) => String(p.id) === assignPlanId);
+              const priceCents = plan?.prices?.[nextPeriod];
+              if (typeof priceCents === 'number') {
+                setAssignAmount(centsToMajorInput(priceCents));
+              }
+            }}
             options={ALL_PERIOD_KEYS.map((p) => ({ value: p, label: periodLabel(p) }))}
           />
           <Input
@@ -693,10 +886,15 @@ export function OrdersPage() {
             min={0}
             required
             value={assignAmount}
-            onChange={(e) => setAssignAmount(e.target.value)}
+            error={assignErrors.amount}
+            onChange={(e) => {
+              setAssignAmount(e.target.value);
+              setAssignErrors((prev) => ({ ...prev, amount: '' }));
+            }}
             placeholder="19.99"
           />
-        </div>
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
       {/* Mark Paid Modal */}
@@ -726,12 +924,25 @@ export function OrdersPage() {
           </>
         }
       >
-        <Input
-          label={t('orders.callbackInput')}
-          value={callbackNoInput}
-          onChange={(e) => setCallbackNoInput(e.target.value)}
-          placeholder="manual_settlement_ref"
-        />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (markPaidTarget && !paidMut.isPending) {
+              paidMut.mutate({
+                tradeNo: markPaidTarget.trade_no,
+                cb: callbackNoInput.trim() || undefined,
+              });
+            }
+          }}
+        >
+          <Input
+            label={t('orders.callbackInput')}
+            value={callbackNoInput}
+            onChange={(e) => setCallbackNoInput(e.target.value)}
+            placeholder="manual_settlement_ref"
+          />
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
       <ConfirmDialog

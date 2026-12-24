@@ -2,8 +2,11 @@ import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  Check,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Laptop,
   Lock,
@@ -15,6 +18,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { cn } from '@/lib/cn';
 import { useT } from '@/i18n';
 import { useSessionStore } from '@/stores/session';
 import {
@@ -45,7 +49,9 @@ import {
   copyToClipboard,
   formatCents,
   formatDateTime,
+  formatRelativeTime,
 } from '@/components/ui';
+import { sanitizeSafeUrl } from '@/features/auth/redirect';
 import type { ActiveSessionDTO, TelegramBotInfoDTO } from '@/types/portal';
 
 export function ProfilePage() {
@@ -58,8 +64,11 @@ export function ProfilePage() {
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
   const [changingPwd, setChangingPwd] = useState(false);
 
+  const [copiedUuid, setCopiedUuid] = useState(false);
+  const [copiedTgCmd, setCopiedTgCmd] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
 
   const [tgModalOpen, setTgModalOpen] = useState(false);
@@ -90,6 +99,26 @@ export function ProfilePage() {
   const profile = profileQuery.data;
   const prefs = prefsQuery.data;
   const sessions = sessionsQuery.data ?? [];
+  const safeTgGroupUrl = sanitizeSafeUrl(prefs?.tg_discuss_url);
+  const passwordMismatch = Boolean(confirmPassword && newPassword !== confirmPassword);
+
+  const handleCopyUuid = async (uuid: string) => {
+    const ok = await copyToClipboard(uuid);
+    if (ok) {
+      setCopiedUuid(true);
+      toast.success(t('common.copied'));
+      setTimeout(() => setCopiedUuid(false), 2000);
+    }
+  };
+
+  const handleCopyTgCommand = async (cmd: string) => {
+    const ok = await copyToClipboard(cmd);
+    if (ok) {
+      setCopiedTgCmd(true);
+      toast.success(t('common.copied'));
+      setTimeout(() => setCopiedTgCmd(false), 2000);
+    }
+  };
 
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -208,7 +237,7 @@ export function ProfilePage() {
             </div>
           </CardHeader>
           <CardContent className="space-y-5">
-            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/55 p-4">
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/55 p-4">
               <div className="text-xs font-medium text-[var(--ink-muted)]">
                 {t('profile.balanceLabel')}
               </div>
@@ -227,20 +256,25 @@ export function ProfilePage() {
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-[var(--ink-muted)]">{t('profile.uuidLabel')}</dt>
                   <dd className="flex items-center gap-1.5">
-                    <span className="max-w-[180px] truncate font-mono text-xs text-[var(--ink-secondary)]">
+                    <span className="max-w-[168px] truncate font-mono text-xs text-[var(--ink-secondary)]">
                       {profile.uuid}
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
-                        void copyToClipboard(profile.uuid).then(
-                          (ok) => ok && toast.success(t('common.copied')),
-                        )
-                      }
+                      onClick={() => void handleCopyUuid(profile.uuid)}
                       aria-label={t('common.copy')}
-                      className="rounded p-1 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
                     >
-                      <Copy className="h-3.5 w-3.5" />
+                      {copiedUuid ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            {t('common.copiedShort')}
+                          </span>
+                        </>
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
                     </button>
                   </dd>
                 </div>
@@ -268,11 +302,19 @@ export function ProfilePage() {
               <KeyRound className="h-4 w-4 text-[var(--ink-muted)]" />
               <CardTitle>{t('profile.changePasswordTitle')}</CardTitle>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowPasswords((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+              aria-label={t('auth.togglePassword')}
+            >
+              {showPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            </button>
           </CardHeader>
           <CardContent>
             <form onSubmit={handlePasswordSubmit} className="space-y-4">
               <Input
-                type="password"
+                type={showPasswords ? 'text' : 'password'}
                 label={t('auth.oldPassword')}
                 placeholder={t('auth.passwordPlaceholder')}
                 value={oldPassword}
@@ -283,9 +325,10 @@ export function ProfilePage() {
               />
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <Input
-                  type="password"
+                  type={showPasswords ? 'text' : 'password'}
                   label={t('auth.newPassword')}
                   placeholder={t('auth.passwordPlaceholder')}
+                  hint={t('profile.passwordHint')}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   leftAddon={<Lock className="h-4 w-4" />}
@@ -293,9 +336,10 @@ export function ProfilePage() {
                   required
                 />
                 <Input
-                  type="password"
+                  type={showPasswords ? 'text' : 'password'}
                   label={t('auth.confirmPassword')}
                   placeholder={t('auth.passwordPlaceholder')}
+                  error={passwordMismatch ? t('auth.passwordMismatch') : undefined}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   leftAddon={<Lock className="h-4 w-4" />}
@@ -342,12 +386,15 @@ export function ProfilePage() {
           </CardContent>
         </Card>
 
-        {prefs?.tg_enabled || prefs?.tg_discuss_url ? (
+        {prefs?.tg_enabled || safeTgGroupUrl ? (
           <Card>
             <CardHeader>
-              <div className="flex items-center gap-2">
-                <MessageCircle className="h-4 w-4 text-[var(--ink-muted)]" />
-                <CardTitle>{t('profile.telegramTitle')}</CardTitle>
+              <div>
+                <div className="flex items-center gap-2">
+                  <MessageCircle className="h-4 w-4 text-[var(--accent-primary)]" />
+                  <CardTitle>{t('profile.telegramTitle')}</CardTitle>
+                </div>
+                <CardDescription>{t('profile.telegramCardDesc')}</CardDescription>
               </div>
               {prefs?.tg_enabled ? (
                 <Badge variant={profile?.telegram_id ? 'success' : 'neutral'} dot>
@@ -357,8 +404,8 @@ export function ProfilePage() {
             </CardHeader>
             <CardContent className="space-y-3">
               {prefs?.tg_enabled ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-default)] px-3.5 py-3">
-                  <div className="text-sm text-[var(--ink-secondary)] tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-4 py-3">
+                  <div className="text-sm font-medium text-[var(--ink-primary)] tabular-nums">
                     {profile?.telegram_id
                       ? t('profile.telegramIdLabel', { id: String(profile.telegram_id) })
                       : t('profile.telegramUnbound')}
@@ -369,12 +416,17 @@ export function ProfilePage() {
                 </div>
               ) : null}
 
-              {prefs?.tg_discuss_url ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-default)] px-3.5 py-3">
-                  <div className="text-sm font-medium text-[var(--ink-primary)]">
-                    {t('profile.telegramGroupTitle')}
+              {safeTgGroupUrl ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-4 py-3">
+                  <div>
+                    <div className="text-sm font-medium text-[var(--ink-primary)]">
+                      {t('profile.telegramGroupTitle')}
+                    </div>
+                    <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                      {t('profile.telegramGroupDesc')}
+                    </p>
                   </div>
-                  <a href={prefs.tg_discuss_url} target="_blank" rel="noopener noreferrer">
+                  <a href={safeTgGroupUrl} target="_blank" rel="noopener noreferrer">
                     <Button
                       size="sm"
                       variant="outline"
@@ -390,13 +442,18 @@ export function ProfilePage() {
         ) : null}
       </div>
 
-      {/* Active Sessions */}
+      {/* Active Sessions Security Card */}
       <Card>
         <CardHeader>
           <div>
-            <div className="flex items-center gap-2">
-              <Shield className="h-4 w-4 text-[var(--ink-muted)]" />
+            <div className="flex flex-wrap items-center gap-2">
+              <Shield className="h-4 w-4 text-[var(--accent-primary)]" />
               <CardTitle>{t('profile.sessionsTitle')}</CardTitle>
+              {sessions.length > 0 ? (
+                <Badge variant="neutral" size="sm">
+                  {t('profile.sessionsCount', { count: sessions.length })}
+                </Badge>
+              ) : null}
             </div>
             <CardDescription>{t('profile.sessionsSubtitle')}</CardDescription>
           </div>
@@ -419,14 +476,24 @@ export function ProfilePage() {
               title={t('profile.noSessions')}
             />
           ) : (
-            <div className="divide-y divide-[var(--border-default)]/70 rounded-lg border border-[var(--border-default)]">
+            <div className="divide-y divide-[var(--border-default)]/70 overflow-hidden rounded-xl border border-[var(--border-default)]">
               {sessions.map((session) => (
                 <div
                   key={session.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  className={cn(
+                    'flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition-colors',
+                    session.is_current ? 'bg-[var(--accent-soft)]/45' : 'bg-[var(--surface-card)]',
+                  )}
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+                    <div
+                      className={cn(
+                        'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border',
+                        session.is_current
+                          ? 'border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]',
+                      )}
+                    >
                       <Laptop className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
@@ -440,9 +507,10 @@ export function ProfilePage() {
                           </Badge>
                         ) : null}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-[var(--ink-muted)] tabular-nums">
+                      <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-[var(--ink-muted)] tabular-nums">
                         <span>
-                          {t('profile.lastUsed')}: {formatDateTime(session.last_used_at, locale)}
+                          {t('profile.lastUsed')}: {formatRelativeTime(session.last_used_at, locale)} (
+                          {formatDateTime(session.last_used_at, locale)})
                         </span>
                         {session.expires_at ? (
                           <span>
@@ -457,7 +525,7 @@ export function ProfilePage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      className="text-rose-600 hover:border-rose-500/40 hover:bg-rose-500/10"
+                      className="text-rose-600 hover:border-rose-500/40 hover:bg-rose-500/10 dark:text-rose-400"
                       onClick={() => setRevokeTarget(session)}
                       leftIcon={<Trash2 className="h-3.5 w-3.5" />}
                     >
@@ -506,21 +574,26 @@ export function ProfilePage() {
           <PageLoader />
         ) : tgInfo ? (
           <div className="space-y-4 text-sm text-[var(--ink-secondary)]">
-            <p>{t('profile.telegramStep1', { username: tgInfo.username })}</p>
-            <p>{t('profile.telegramStep2')}</p>
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)] p-3 font-mono text-xs break-all text-[var(--ink-primary)]">
-              <span>{tgInfo.bind_command}</span>
+            <div className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 p-4 text-xs leading-relaxed">
+              <p>{t('profile.telegramStep1', { username: tgInfo.username })}</p>
+              <p>{t('profile.telegramStep2')}</p>
+              <p>{t('profile.telegramStep3')}</p>
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)] p-3 font-mono text-xs break-all text-[var(--ink-primary)]">
+              <span className="select-all">{tgInfo.bind_command}</span>
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() =>
-                  void copyToClipboard(tgInfo.bind_command).then(
-                    (ok) => ok && toast.success(t('common.copied')),
+                onClick={() => void handleCopyTgCommand(tgInfo.bind_command)}
+                leftIcon={
+                  copiedTgCmd ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
                   )
                 }
-                leftIcon={<Copy className="h-3.5 w-3.5" />}
               >
-                {t('common.copy')}
+                {copiedTgCmd ? `${t('common.copiedShort')} ✓` : t('common.copy')}
               </Button>
             </div>
             <div className="flex justify-end">

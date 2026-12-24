@@ -126,13 +126,23 @@ func (d *MGateDriver) VerifyNotify(_ context.Context, cfg map[string]any, req *N
 	if outTradeNo == "" {
 		return nil, fmt.Errorf("%w: missing out_trade_no", ErrInvalidNotify)
 	}
+	paidCents, ok := parseMinorCents(params["total_amount"])
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid total_amount %q", ErrInvalidNotify, params["total_amount"])
+	}
+	currency := strings.ToUpper(strings.TrimSpace(params["currency"]))
+	if currency == "" {
+		currency = strings.ToUpper(strings.TrimSpace(params["source_currency"]))
+	}
 
 	return &NotifyResult{
-		TradeNo:        outTradeNo,
-		CallbackNo:     tradeNo,
-		Pending:        false,
-		AckBody:        "success",
-		AckContentType: "text/plain",
+		TradeNo:         outTradeNo,
+		CallbackNo:      tradeNo,
+		PaidAmountCents: paidCents,
+		Currency:        currency,
+		Pending:         false,
+		AckBody:         "success",
+		AckContentType:  "text/plain",
 	}, nil
 }
 

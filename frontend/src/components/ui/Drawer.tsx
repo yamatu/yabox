@@ -44,7 +44,10 @@ export function Drawer({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
     };
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -60,13 +63,15 @@ export function Drawer({
   return createPortal(
     <div className="fixed inset-0 z-50 flex" role="dialog" aria-modal="true">
       <div
-        className="fixed inset-0 bg-black/40 backdrop-blur-[2px]"
+        className="ui-fade-in fixed inset-0 bg-black/50 backdrop-blur-[3px]"
         onClick={onClose}
       />
       <div
         className={cn(
-          'relative z-10 flex h-full w-full flex-col border-[var(--border-default)] bg-[var(--surface-card)] shadow-[var(--shadow-elevated)]',
-          side === 'right' ? 'ml-auto border-l' : 'mr-auto border-r',
+          'relative z-10 flex h-full w-full flex-col border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)]',
+          side === 'right'
+            ? 'ui-slide-in-right ml-auto border-l'
+            : 'ui-slide-in-left mr-auto border-r',
           SIZE_CLASSES[size],
           className,
         )}
@@ -88,7 +93,7 @@ export function Drawer({
               type="button"
               onClick={onClose}
               aria-label={t('common.close')}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -96,7 +101,7 @@ export function Drawer({
         </div>
         <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
         {footer ? (
-          <div className="flex items-center justify-end gap-2 border-t border-[var(--border-default)] bg-[var(--surface-subtle)]/30 px-6 py-3.5">
+          <div className="flex items-center justify-end gap-2 border-t border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-6 py-3.5">
             {footer}
           </div>
         ) : null}

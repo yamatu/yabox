@@ -17,8 +17,15 @@ export function ThemeSwitcher() {
     const onDocClick = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [open]);
 
   const options: Array<{ mode: ThemeMode; label: string; icon: typeof Sun }> = [
@@ -35,35 +42,42 @@ export function ThemeSwitcher() {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-label={t('common.theme')}
+        aria-expanded={open}
+        aria-haspopup="menu"
         title={t('common.theme')}
-        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
       >
         <CurrentIcon className="h-4 w-4" />
       </button>
       {open ? (
-        <div className="absolute right-0 z-40 mt-1.5 w-36 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-1 shadow-[var(--shadow-elevated)]">
+        <div
+          role="menu"
+          className="ui-scale-in absolute right-0 z-40 mt-1.5 w-36 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1 shadow-[var(--shadow-elevated)]"
+        >
           {options.map(({ mode, label, icon: Icon }) => {
             const active = theme === mode;
             return (
               <button
                 key={mode}
                 type="button"
+                role="menuitemradio"
+                aria-checked={active}
                 onClick={() => {
                   setTheme(mode);
                   setOpen(false);
                 }}
                 className={cn(
-                  'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 cursor-pointer',
                   active
-                    ? 'bg-[var(--surface-subtle)] text-[var(--ink-primary)]'
-                    : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]/60 hover:text-[var(--ink-primary)]',
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                    : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]',
                 )}
               >
                 <span className="inline-flex items-center gap-2">
                   <Icon className="h-3.5 w-3.5" />
                   <span>{label}</span>
                 </span>
-                {active ? <Check className="h-3.5 w-3.5 text-[var(--ink-primary)]" /> : null}
+                {active ? <Check className="h-3.5 w-3.5" /> : null}
               </button>
             );
           })}
@@ -83,8 +97,15 @@ export function LocaleSwitcher() {
     const onDocClick = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [open]);
 
   const orderedLocales = [
@@ -99,34 +120,41 @@ export function LocaleSwitcher() {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-label={t('common.language')}
+        aria-expanded={open}
+        aria-haspopup="menu"
         title={t('common.language')}
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
       >
         <Globe className="h-3.5 w-3.5" />
         <span>{current.short}</span>
       </button>
       {open ? (
-        <div className="absolute right-0 z-40 mt-1.5 w-40 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-1 shadow-[var(--shadow-elevated)]">
+        <div
+          role="menu"
+          className="ui-scale-in absolute right-0 z-40 mt-1.5 w-40 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1 shadow-[var(--shadow-elevated)]"
+        >
           {orderedLocales.map((item) => {
             const active = locale === item.code;
             return (
               <button
                 key={item.code}
                 type="button"
+                role="menuitemradio"
+                aria-checked={active}
                 onClick={() => {
                   setLocale(item.code);
                   setOpen(false);
                 }}
                 className={cn(
-                  'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 cursor-pointer',
                   active
-                    ? 'bg-[var(--surface-subtle)] text-[var(--ink-primary)]'
-                    : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]/60 hover:text-[var(--ink-primary)]',
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                    : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]',
                 )}
               >
                 <span>{item.label}</span>
                 {active ? (
-                  <Check className="h-3.5 w-3.5 text-[var(--ink-primary)]" />
+                  <Check className="h-3.5 w-3.5" />
                 ) : (
                   <span className="text-[10px] text-[var(--ink-muted)]">{item.short}</span>
                 )}
@@ -158,7 +186,7 @@ export function BrandMark({
           className="h-7 w-7 shrink-0 rounded-lg object-cover ring-1 ring-[var(--border-default)]"
         />
       ) : (
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--btn-primary-bg)] text-[11px] font-semibold tracking-tight text-[var(--btn-primary-fg)]">
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--btn-primary-bg)] text-[11px] font-semibold tracking-tight text-[var(--btn-primary-fg)] shadow-[var(--shadow-card)]">
           {initials}
         </div>
       )}
@@ -174,7 +202,7 @@ export function BrandMark({
 export function UserAvatar({ email }: { email?: string | null }) {
   const letters = (email || 'U').slice(0, 2).toUpperCase();
   return (
-    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-subtle)] text-[11px] font-medium text-[var(--ink-primary)]">
+    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-subtle)] text-[11px] font-semibold text-[var(--ink-primary)]">
       {letters}
     </div>
   );

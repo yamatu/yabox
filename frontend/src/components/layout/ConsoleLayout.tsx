@@ -30,7 +30,7 @@ import { cn } from '@/lib/cn';
 import { runtime } from '@/lib/runtime';
 import { useT } from '@/i18n';
 import { useSessionStore } from '@/stores/session';
-import { ConfirmDialog, Modal } from '@/components/ui';
+import { Badge, ConfirmDialog, Modal } from '@/components/ui';
 import { BrandMark, LocaleSwitcher, ThemeSwitcher, UserAvatar } from './TopControls';
 
 export interface ConsoleNavItem {
@@ -144,6 +144,20 @@ export function ConsoleLayout({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileOpen]);
+
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
       const next = !prev;
@@ -228,7 +242,7 @@ export function ConsoleLayout({
             type="button"
             onClick={() => setMobileOpen(false)}
             aria-label={t('common.close')}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -238,7 +252,7 @@ export function ConsoleLayout({
             onClick={toggleCollapsed}
             aria-label={t('nav.toggleSidebar')}
             title={t('nav.toggleSidebar')}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
           >
             {collapsed ? (
               <PanelLeftOpen className="h-4 w-4" />
@@ -249,11 +263,11 @@ export function ConsoleLayout({
         )}
       </div>
 
-      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label={t('console.brandDefault')}>
         {navGroups.map((group) => (
           <div key={group.groupKey} className="space-y-0.5">
             {isMobile || !collapsed ? (
-              <div className="px-2.5 pb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+              <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
                 {t(group.groupKey)}
               </div>
             ) : null}
@@ -266,16 +280,33 @@ export function ConsoleLayout({
                 title={!isMobile && collapsed ? t(labelKey) : undefined}
                 className={({ isActive }) =>
                   cn(
-                    'flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors',
+                    'group relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-all duration-150',
                     !isMobile && collapsed ? 'justify-center px-2' : '',
                     isActive
-                      ? 'bg-[var(--surface-subtle)] font-medium text-[var(--ink-primary)]'
-                      : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]/60 hover:text-[var(--ink-primary)]',
+                      ? 'bg-[var(--accent-soft)] font-medium text-[var(--ink-primary)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--ink-primary)]',
                   )
                 }
               >
-                <Icon className="h-4 w-4 shrink-0 opacity-80" />
-                {isMobile || !collapsed ? <span className="truncate">{t(labelKey)}</span> : null}
+                {({ isActive }) => (
+                  <>
+                    {isActive && (isMobile || !collapsed) ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1/2 left-0.5 h-4 w-[3px] -translate-y-1/2 rounded-full bg-[var(--accent-primary)]"
+                      />
+                    ) : null}
+                    <Icon
+                      className={cn(
+                        'h-4 w-4 shrink-0 transition-colors',
+                        isActive
+                          ? 'text-[var(--accent-primary)]'
+                          : 'opacity-75 group-hover:opacity-100',
+                      )}
+                    />
+                    {isMobile || !collapsed ? <span className="truncate">{t(labelKey)}</span> : null}
+                  </>
+                )}
               </NavLink>
             ))}
           </div>
@@ -288,7 +319,7 @@ export function ConsoleLayout({
           onClick={() => isMobile && setMobileOpen(false)}
           title={!isMobile && collapsed ? t('nav.portalHome') : undefined}
           className={cn(
-            'flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-2.5 py-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]',
+            'flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-2.5 py-2 text-xs font-medium text-[var(--ink-secondary)] transition-all duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]',
             !isMobile && collapsed ? 'justify-center px-2' : '',
           )}
         >
@@ -313,12 +344,12 @@ export function ConsoleLayout({
 
       {/* Mobile Drawer */}
       {mobileOpen ? (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true">
           <div
-            className="fixed inset-0 bg-black/40 backdrop-blur-[2px]"
+            className="ui-fade-in fixed inset-0 bg-black/50 backdrop-blur-[3px]"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative z-10 h-full w-64 max-w-[82vw] border-r border-[var(--border-default)] bg-[var(--surface-card)] shadow-[var(--shadow-elevated)]">
+          <aside className="ui-slide-in-left relative z-10 h-full w-64 max-w-[82vw] border-r border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)]">
             {renderSidebar(true)}
           </aside>
         </div>
@@ -327,12 +358,12 @@ export function ConsoleLayout({
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface-card)]/85 px-4 backdrop-blur-md lg:px-6">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label={t('nav.openMenu')}
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-default)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] lg:hidden cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] lg:hidden cursor-pointer"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -344,7 +375,7 @@ export function ConsoleLayout({
                 setPaletteQuery('');
                 setActiveIndex(0);
               }}
-              className="flex h-8 w-48 items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-canvas)] px-2.5 text-xs text-[var(--ink-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:w-64 cursor-pointer"
+              className="flex h-8 w-44 items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-canvas)] px-2.5 text-xs text-[var(--ink-muted)] transition-all duration-150 hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:w-64 cursor-pointer"
             >
               <span className="inline-flex items-center gap-2 truncate">
                 <Search className="h-3.5 w-3.5 shrink-0" />
@@ -356,24 +387,27 @@ export function ConsoleLayout({
             </button>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <LocaleSwitcher />
             <ThemeSwitcher />
             <div className="mx-1 hidden h-4 w-px bg-[var(--border-default)] sm:block" />
-            <div className="hidden items-center gap-2 px-1.5 sm:flex">
+            <div className="hidden items-center gap-2 rounded-lg px-2 py-1 sm:flex">
               <UserAvatar email={profile?.email} />
               {profile?.email ? (
                 <span className="max-w-[160px] truncate text-xs font-medium text-[var(--ink-secondary)]">
                   {profile.email}
                 </span>
               ) : null}
+              <Badge variant="primary" size="sm">
+                {t('common.operator')}
+              </Badge>
             </div>
             <button
               type="button"
               onClick={() => setSignOutOpen(true)}
               aria-label={t('common.signOut')}
               title={t('common.signOut')}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-rose-500/10 hover:text-rose-600 cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -442,14 +476,19 @@ export function ConsoleLayout({
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => handleSelectCommand(cmd.to)}
                     className={cn(
-                      'flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors cursor-pointer',
+                      'flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 cursor-pointer',
                       active
-                        ? 'bg-[var(--surface-subtle)] text-[var(--ink-primary)]'
-                        : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]/60 hover:text-[var(--ink-primary)]',
+                        ? 'bg-[var(--accent-soft)] text-[var(--ink-primary)]'
+                        : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]/70 hover:text-[var(--ink-primary)]',
                     )}
                   >
                     <span className="inline-flex items-center gap-2.5">
-                      <Icon className="h-4 w-4 shrink-0 opacity-75" />
+                      <Icon
+                        className={cn(
+                          'h-4 w-4 shrink-0',
+                          active ? 'text-[var(--accent-primary)]' : 'opacity-75',
+                        )}
+                      />
                       <span className="font-medium">{cmd.label}</span>
                     </span>
                     <span className="text-[11px] text-[var(--ink-muted)]">{cmd.group}</span>

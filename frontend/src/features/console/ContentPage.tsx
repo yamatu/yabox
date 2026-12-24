@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   BookOpen,
+  Code2,
   Edit3,
   Eye,
+  Info,
   Megaphone,
   Plus,
   Save,
@@ -75,6 +77,7 @@ export function ContentPage() {
   const [bTags, setBTags] = useState<string[]>([]);
   const [bShow, setBShow] = useState(true);
   const [bPreview, setBPreview] = useState(true);
+  const [bErrors, setBErrors] = useState<Record<string, string>>({});
   const [deleteBTarget, setDeleteBTarget] = useState<ConsoleBulletinDTO | null>(null);
 
   // Docs state
@@ -89,6 +92,7 @@ export function ContentPage() {
   const [dBody, setDBody] = useState('');
   const [dShow, setDShow] = useState(true);
   const [dPreview, setDPreview] = useState(true);
+  const [dErrors, setDErrors] = useState<Record<string, string>>({});
   const [deleteDTarget, setDeleteDTarget] = useState<ConsoleDocDTO | null>(null);
 
   const bulletinsQuery = useQuery({
@@ -209,6 +213,7 @@ export function ContentPage() {
     setBImgUrl(b?.img_url ?? '');
     setBTags(b?.tags ?? []);
     setBShow(b?.show ?? true);
+    setBErrors({});
     setBModalOpen(true);
   };
 
@@ -219,7 +224,35 @@ export function ContentPage() {
     setDLanguage(d?.language ?? docLang);
     setDBody(d?.body ?? '');
     setDShow(d?.show ?? true);
+    setDErrors({});
     setDModalOpen(true);
+  };
+
+  const handleSaveBulletin = (e?: FormEvent) => {
+    e?.preventDefault();
+    const errs: Record<string, string> = {};
+    if (!bTitle.trim()) errs.title = t('content.titleRequired');
+    if (!bContent.trim()) errs.content = t('content.contentRequired');
+    if (Object.keys(errs).length > 0) {
+      setBErrors(errs);
+      return;
+    }
+    setBErrors({});
+    saveBMut.mutate();
+  };
+
+  const handleSaveDoc = (e?: FormEvent) => {
+    e?.preventDefault();
+    const errs: Record<string, string> = {};
+    if (!dTitle.trim()) errs.title = t('content.titleRequired');
+    if (!dCategory.trim()) errs.category = t('content.categoryRequired');
+    if (!dBody.trim()) errs.body = t('content.contentRequired');
+    if (Object.keys(errs).length > 0) {
+      setDErrors(errs);
+      return;
+    }
+    setDErrors({});
+    saveDMut.mutate();
   };
 
   const bColumns: DataTableColumn<ConsoleBulletinDTO>[] = [
@@ -294,12 +327,21 @@ export function ContentPage() {
       align: 'right',
       render: (b) => (
         <div className="flex items-center justify-end gap-1">
-          <Button size="icon" variant="ghost" onClick={() => openBModal(b)} className="h-8 w-8">
+          <Button
+            size="icon"
+            variant="ghost"
+            title={t('common.edit')}
+            aria-label={t('common.edit')}
+            onClick={() => openBModal(b)}
+            className="h-8 w-8"
+          >
             <Edit3 className="h-3.5 w-3.5" />
           </Button>
           <Button
             size="icon"
             variant="ghost"
+            title={t('common.delete')}
+            aria-label={t('common.delete')}
             onClick={() => setDeleteBTarget(b)}
             className="h-8 w-8 text-rose-600"
           >
@@ -380,12 +422,21 @@ export function ContentPage() {
       align: 'right',
       render: (d) => (
         <div className="flex items-center justify-end gap-1">
-          <Button size="icon" variant="ghost" onClick={() => openDModal(d)} className="h-8 w-8">
+          <Button
+            size="icon"
+            variant="ghost"
+            title={t('common.edit')}
+            aria-label={t('common.edit')}
+            onClick={() => openDModal(d)}
+            className="h-8 w-8"
+          >
             <Edit3 className="h-3.5 w-3.5" />
           </Button>
           <Button
             size="icon"
             variant="ghost"
+            title={t('common.delete')}
+            aria-label={t('common.delete')}
             onClick={() => setDeleteDTarget(d)}
             className="h-8 w-8 text-rose-600"
           >
@@ -503,6 +554,18 @@ export function ContentPage() {
           searchable={!bSortMode}
           searchPlaceholder={t('content.searchBulletins')}
           emptyTitle={t('content.emptyBulletins')}
+          emptyDescription={t('content.emptyBulletinsDesc')}
+          emptyAction={
+            !bSortMode ? (
+              <Button
+                size="sm"
+                onClick={() => openBModal(null)}
+                leftIcon={<Plus className="h-3.5 w-3.5" />}
+              >
+                {t('content.addBulletin')}
+              </Button>
+            ) : undefined
+          }
         />
       ) : (
         <div className="space-y-4">
@@ -522,6 +585,18 @@ export function ContentPage() {
             searchable={!dSortMode}
             searchPlaceholder={t('content.searchDocs')}
             emptyTitle={t('content.emptyDocs', { lang: docLang })}
+            emptyDescription={t('content.emptyDocsDesc', { lang: docLang })}
+            emptyAction={
+              !dSortMode ? (
+                <Button
+                  size="sm"
+                  onClick={() => openDModal(null)}
+                  leftIcon={<Plus className="h-3.5 w-3.5" />}
+                >
+                  {t('content.addArticle')}
+                </Button>
+              ) : undefined
+            }
           />
         </div>
       )}
@@ -539,28 +614,23 @@ export function ContentPage() {
             <Button variant="outline" onClick={() => setBModalOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button
-              loading={saveBMut.isPending}
-              onClick={() => {
-                if (!bTitle.trim() || !bContent.trim()) {
-                  toast.error(t('content.bRequired'));
-                  return;
-                }
-                saveBMut.mutate();
-              }}
-            >
+            <Button loading={saveBMut.isPending} onClick={() => handleSaveBulletin()}>
               {t('content.saveBulletin')}
             </Button>
           </>
         }
       >
-        <div className="space-y-4">
+        <form onSubmit={handleSaveBulletin} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Input
               label={t('content.colTitle')}
               required
               value={bTitle}
-              onChange={(e) => setBTitle(e.target.value)}
+              error={bErrors.title}
+              onChange={(e) => {
+                setBTitle(e.target.value);
+                setBErrors((prev) => ({ ...prev, title: '' }));
+              }}
             />
             <Input
               label={t('content.bannerUrl')}
@@ -585,6 +655,7 @@ export function ContentPage() {
             <div className="flex items-center justify-between">
               <span className="text-sm font-medium">{t('content.contentMd')}</span>
               <Button
+                type="button"
                 size="sm"
                 variant="outline"
                 onClick={() => setBPreview((p) => !p)}
@@ -599,7 +670,11 @@ export function ContentPage() {
               <Textarea
                 rows={10}
                 value={bContent}
-                onChange={(e) => setBContent(e.target.value)}
+                error={bErrors.content}
+                onChange={(e) => {
+                  setBContent(e.target.value);
+                  setBErrors((prev) => ({ ...prev, content: '' }));
+                }}
                 className="font-mono text-xs"
               />
               {bPreview ? (
@@ -608,9 +683,14 @@ export function ContentPage() {
                 </div>
               ) : null}
             </div>
+            <div className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-3 py-2 text-xs text-[var(--ink-muted)]">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+              <span>{t('content.richHtmlTip')}</span>
+            </div>
           </div>
           <Switch checked={bShow} onChange={setBShow} label={t('content.visibleUsers')} />
-        </div>
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
       {/* Doc Editor Modal */}
@@ -626,35 +706,34 @@ export function ContentPage() {
             <Button variant="outline" onClick={() => setDModalOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button
-              loading={saveDMut.isPending}
-              onClick={() => {
-                if (!dTitle.trim() || !dCategory.trim() || !dBody.trim()) {
-                  toast.error(t('content.dRequired'));
-                  return;
-                }
-                saveDMut.mutate();
-              }}
-            >
+            <Button loading={saveDMut.isPending} onClick={() => handleSaveDoc()}>
               {t('content.saveArticle')}
             </Button>
           </>
         }
       >
-        <div className="space-y-4">
+        <form onSubmit={handleSaveDoc} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Input
               label={t('content.colArticleTitle')}
               required
               value={dTitle}
-              onChange={(e) => setDTitle(e.target.value)}
+              error={dErrors.title}
+              onChange={(e) => {
+                setDTitle(e.target.value);
+                setDErrors((prev) => ({ ...prev, title: '' }));
+              }}
             />
             <div>
               <Input
                 label={t('content.category')}
                 required
                 value={dCategory}
-                onChange={(e) => setDCategory(e.target.value)}
+                error={dErrors.category}
+                onChange={(e) => {
+                  setDCategory(e.target.value);
+                  setDErrors((prev) => ({ ...prev, category: '' }));
+                }}
                 placeholder={t('content.categoryPlaceholder')}
               />
               {(docCategoriesQuery.data ?? []).length > 0 ? (
@@ -663,7 +742,10 @@ export function ContentPage() {
                     <button
                       key={cat}
                       type="button"
-                      onClick={() => setDCategory(cat)}
+                      onClick={() => {
+                        setDCategory(cat);
+                        setDErrors((prev) => ({ ...prev, category: '' }));
+                      }}
                       className="rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)] hover:text-[var(--accent-primary)] cursor-pointer"
                     >
                       {cat}
@@ -681,16 +763,29 @@ export function ContentPage() {
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-medium">{t('content.bodyMd')}</span>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setDPreview((p) => !p)}
-                leftIcon={<Eye className="h-3.5 w-3.5" />}
-              >
-                {dPreview ? t('common.hidePreview') : t('common.showPreview')}
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setDBody((prev) => `${prev}${prev.endsWith('\n') || !prev ? '' : '\n'}{{subscribe_url}}`)}
+                  leftIcon={<Code2 className="h-3.5 w-3.5" />}
+                  className="text-xs"
+                >
+                  {t('content.insertSubVar')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setDPreview((p) => !p)}
+                  leftIcon={<Eye className="h-3.5 w-3.5" />}
+                >
+                  {dPreview ? t('common.hidePreview') : t('common.showPreview')}
+                </Button>
+              </div>
             </div>
             <div
               className={`grid gap-4 ${dPreview ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}
@@ -698,7 +793,11 @@ export function ContentPage() {
               <Textarea
                 rows={12}
                 value={dBody}
-                onChange={(e) => setDBody(e.target.value)}
+                error={dErrors.body}
+                onChange={(e) => {
+                  setDBody(e.target.value);
+                  setDErrors((prev) => ({ ...prev, body: '' }));
+                }}
                 className="font-mono text-xs"
               />
               {dPreview ? (
@@ -707,9 +806,14 @@ export function ContentPage() {
                 </div>
               ) : null}
             </div>
+            <div className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-3 py-2 text-xs text-[var(--ink-muted)]">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+              <span>{t('content.richHtmlTip')}</span>
+            </div>
           </div>
           <Switch checked={dShow} onChange={setDShow} label={t('content.published')} />
-        </div>
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
       <ConfirmDialog

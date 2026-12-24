@@ -506,6 +506,9 @@ func (c *Config) Validate() error {
 	if _, err := parseCIDRs(c.Stealth.ConsoleIPAllowlist); err != nil {
 		return fmt.Errorf("invalid stealth.console_ip_allowlist: %w", err)
 	}
+	if err := validateTrustedProxies(c.Server.TrustedProxies); err != nil {
+		return fmt.Errorf("invalid server.trusted_proxies: %w", err)
+	}
 	if _, err := parseCIDRs(c.LegacyBridge.NodeBridge.AllowedCIDRs); err != nil {
 		return fmt.Errorf("invalid legacy_bridge.node_bridge.allowed_cidrs: %w", err)
 	}
@@ -645,6 +648,29 @@ func normalizeRoutePrefix(val, fallback string) string {
 func isBlankOrPlaceholder(val, placeholder string) bool {
 	trimmed := strings.TrimSpace(val)
 	return trimmed == "" || trimmed == placeholder
+}
+
+func validateTrustedProxies(entries []string) error {
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if s == "*" || s == "0.0.0.0/0" || s == "::/0" {
+			return fmt.Errorf("wildcard trusted proxy %q is disallowed (would allow X-Forwarded-For spoofing)", raw)
+		}
+	}
+	nets, err := parseCIDRs(entries)
+	if err != nil {
+		return err
+	}
+	for _, n := range nets {
+		ones, _ := n.Mask.Size()
+		if ones == 0 {
+			return fmt.Errorf("overly broad CIDR %q is disallowed in trusted_proxies", n.String())
+		}
+	}
+	return nil
 }
 
 func parseCIDRs(entries []string) ([]*net.IPNet, error) {

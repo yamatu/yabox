@@ -108,13 +108,18 @@ func (d *EPayDriver) VerifyNotify(_ context.Context, cfg map[string]any, req *No
 	if outTradeNo == "" {
 		return nil, fmt.Errorf("%w: missing out_trade_no", ErrInvalidNotify)
 	}
+	paidCents, ok := parseMajorAmountToCents(params["money"])
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid money %q", ErrInvalidNotify, params["money"])
+	}
 
 	return &NotifyResult{
-		TradeNo:        outTradeNo,
-		CallbackNo:     tradeNo,
-		Pending:        false,
-		AckBody:        "success",
-		AckContentType: "text/plain",
+		TradeNo:         outTradeNo,
+		CallbackNo:      tradeNo,
+		PaidAmountCents: paidCents,
+		Pending:         false,
+		AckBody:         "success",
+		AckContentType:  "text/plain",
 	}, nil
 }
 

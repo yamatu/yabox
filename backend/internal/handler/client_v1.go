@@ -47,6 +47,7 @@ type ClientV1Handler struct {
 	authMW     *middleware.AuthMiddleware
 	serverSvc  *nodesvc.ServerService
 	subHandler *SubHandler
+	rl         *middleware.RateLimiter
 }
 
 // NewClientV1Handler constructs a ClientV1Handler.
@@ -69,6 +70,30 @@ func NewClientV1Handler(
 	}
 }
 
+// SetRateLimiter attaches a RateLimiter for passport and voucher/gift-card brute-force protection.
+func (h *ClientV1Handler) SetRateLimiter(rl *middleware.RateLimiter) {
+	h.rl = rl
+}
+
+func (h *ClientV1Handler) limitIP(prefix string, limit int, window time.Duration) gin.HandlerFunc {
+	if h.rl == nil {
+		return func(c *gin.Context) { c.Next() }
+	}
+	return h.rl.ByIP(prefix, limit, window)
+}
+
+func (h *ClientV1Handler) limitUserAndIP(prefix string, limit int, window time.Duration) gin.HandlerFunc {
+	if h.rl == nil {
+		return func(c *gin.Context) { c.Next() }
+	}
+	return h.rl.ByKey(prefix, limit, window, func(c *gin.Context) string {
+		if uid := middleware.UserID(c); uid > 0 {
+			return "u:" + strconv.FormatInt(uid, 10) + ":" + c.ClientIP()
+		}
+		return c.ClientIP()
+	})
+}
+
 // RegisterRoutes mounts the complete Xboard V1 client compatibility surface onto baseGroup
 // (either r.Group(cfg.Routes.ClientPrefix) or root r).
 func (h *ClientV1Handler) RegisterRoutes(baseGroup *gin.RouterGroup, opts ClientV1MountOptions) {
@@ -88,14 +113,14 @@ func (h *ClientV1Handler) RegisterRoutes(baseGroup *gin.RouterGroup, opts Client
 	guest.GET("/comm/config", h.GuestCommConfig)
 	guest.GET("/plan/fetch", h.GuestPlanFetch)
 
-	// 2. Passport (auth & registration)
+	// 2. Passport (auth & registration) — protected with tight IP rate limits
 	passport := v1.Group("/passport")
-	passport.POST("/auth/login", h.PassportLogin)
-	passport.POST("/auth/register", h.PassportRegister)
-	passport.POST("/auth/forget", h.PassportForget)
-	passport.POST("/auth/token2Login", h.PassportToken2Login)
-	passport.POST("/auth/getQuickLoginUrl", h.PassportGetQuickLoginURL)
-	passport.POST("/comm/sendEmailVerify", h.PassportSendEmailVerify)
+	passport.POST("/auth/login", h.limitIP("v1:login", 30, time.Minute), h.PassportLogin)
+	passport.POST("/auth/register", h.limitIP("v1:register", 20, time.Minute), h.PassportRegister)
+	passport.POST("/auth/forget", h.limitIP("v1:forget", 15, time.Minute), h.PassportForget)
+	passport.POST("/auth/token2Login", h.limitIP("v1:token2login", 30, time.Minute), h.PassportToken2Login)
+	passport.POST("/auth/getQuickLoginUrl", h.limitIP("v1:quicklogin", 20, time.Minute), h.PassportGetQuickLoginURL)
+	passport.POST("/comm/sendEmailVerify", h.limitIP("v1:otp", 15, time.Minute), h.PassportSendEmailVerify)
 	passport.POST("/comm/pv", h.PassportPV)
 
 	// 3. Optional-auth user checkLogin
@@ -114,7 +139,7 @@ func (h *ClientV1Handler) RegisterRoutes(baseGroup *gin.RouterGroup, opts Client
 
 	// Plans & Coupons
 	user.GET("/plan/fetch", h.UserPlanFetch)
-	user.POST("/coupon/check", h.UserCouponCheck)
+	user.POST("/coupon/check", h.limitUserAndIP("v1:coupon", 30, time.Minute), h.UserCouponCheck)
 
 	// Orders & Payments
 	user.GET("/order/fetch", h.UserOrderFetch)
@@ -157,8 +182,8 @@ func (h *ClientV1Handler) RegisterRoutes(baseGroup *gin.RouterGroup, opts Client
 
 	// Ecosystem parity endpoints
 	user.GET("/telegram/getBotInfo", h.UserTelegramBotInfo)
-	user.POST("/gift-card/check", h.UserGiftCardCheck)
-	user.POST("/gift-card/redeem", h.UserGiftCardRedeem)
+	user.POST("/gift-card/check", h.limitUserAndIP("v1:gc_check", 30, time.Minute), h.UserGiftCardCheck)
+	user.POST("/gift-card/redeem", h.limitUserAndIP("v1:gc_redeem", 20, time.Minute), h.UserGiftCardRedeem)
 	user.GET("/getActiveSession", h.UserActiveSessions)
 	user.POST("/removeActiveSession", h.UserRemoveActiveSession)
 
@@ -183,7 +208,7 @@ func (h *ClientV1Handler) RegisterRoutes(baseGroup *gin.RouterGroup, opts Client
 // custom header, or cookie via AuthMiddleware, returning Xboard V1 error envelopes on 401/403.
 func (h *ClientV1Handler) clientV1Auth() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		raw := h.authMW.ExtractToken(c)
+		raw, src := h.authMW.ExtractTokenWithSource(c)
 		user, tokenID, err := h.authMW.ResolveSession(c.Request.Context(), raw)
 		if err != nil {
 			if errors.Is(err, middleware.ErrAccountDisabled) {
@@ -191,6 +216,11 @@ func (h *ClientV1Handler) clientV1Auth() gin.HandlerFunc {
 			} else {
 				v1Fail(c, http.StatusUnauthorized, "Authentication required")
 			}
+			c.Abort()
+			return
+		}
+		if !h.authMW.ValidateCookieCSRF(c, src) {
+			v1Fail(c, http.StatusForbidden, "Cross-origin request blocked")
 			c.Abort()
 			return
 		}
@@ -303,8 +333,7 @@ func (h *ClientV1Handler) PassportLogin(c *gin.Context) {
 		RecaptchaV3Token string `json:"recaptcha_v3_token"`
 		CaptchaToken     string `json:"captcha_token"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		v1Fail(c, http.StatusBadRequest, "Invalid login payload")
+	if !v1BindJSON(c, &body, "Invalid login payload") {
 		return
 	}
 
@@ -346,8 +375,7 @@ func (h *ClientV1Handler) PassportRegister(c *gin.Context) {
 		RecaptchaV3Token string `json:"recaptcha_v3_token"`
 		CaptchaToken     string `json:"captcha_token"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		v1Fail(c, http.StatusBadRequest, "Invalid registration payload")
+	if !v1BindJSON(c, &body, "Invalid registration payload") {
 		return
 	}
 
@@ -382,8 +410,7 @@ func (h *ClientV1Handler) PassportSendEmailVerify(c *gin.Context) {
 		RecaptchaV3Token string `json:"recaptcha_v3_token"`
 		CaptchaToken     string `json:"captcha_token"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		v1Fail(c, http.StatusBadRequest, "Invalid verification email request")
+	if !v1BindJSON(c, &body, "Invalid verification email request") {
 		return
 	}
 
@@ -414,12 +441,12 @@ func (h *ClientV1Handler) PassportForget(c *gin.Context) {
 		RecaptchaV3Token string `json:"recaptcha_v3_token"`
 		CaptchaToken     string `json:"captcha_token"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		v1Fail(c, http.StatusBadRequest, "Invalid password recovery payload")
+	if !v1BindJSON(c, &body, "Invalid password recovery payload") {
 		return
 	}
 
-	if captcha := coalesceStr(body.TurnstileToken, body.RecaptchaData, body.RecaptchaV3Token, body.CaptchaToken); captcha != "" {
+	captcha := coalesceStr(body.TurnstileToken, body.RecaptchaData, body.RecaptchaV3Token, body.CaptchaToken)
+	if h.services.Auth.IsCaptchaEnabled(c.Request.Context()) || captcha != "" {
 		if err := h.services.Auth.VerifyCaptcha(c.Request.Context(), captcha, c.ClientIP()); err != nil {
 			v1WriteErr(c, err)
 			return
@@ -440,11 +467,21 @@ func (h *ClientV1Handler) PassportForget(c *gin.Context) {
 // PassportToken2Login serves POST /api/v1/passport/auth/token2Login.
 func (h *ClientV1Handler) PassportToken2Login(c *gin.Context) {
 	var body struct {
-		Verify string `json:"verify"`
-		Token  string `json:"token"`
-		Code   string `json:"code"`
+		Verify   string `json:"verify"`
+		Token    string `json:"token"`
+		Code     string `json:"code"`
+		Redirect string `json:"redirect"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil && middleware.IsMaxBytesError(err) {
+		v1Fail(c, http.StatusRequestEntityTooLarge, "Request payload too large")
+		return
+	}
+	if redir := coalesceStr(body.Redirect, c.Query("redirect")); redir != "" {
+		if _, err := service.ValidateLocalRedirect(redir); err != nil {
+			v1Fail(c, http.StatusUnprocessableEntity, "Invalid redirect URL")
+			return
+		}
+	}
 	code := coalesceStr(body.Verify, body.Token, body.Code, c.Query("verify"), c.Query("token"), c.Query("code"))
 	res, err := h.services.Auth.ExchangeTempToken(c.Request.Context(), code, c.ClientIP(), c.GetHeader("User-Agent"))
 	if err != nil {
@@ -1596,8 +1633,24 @@ func v1Fail(c *gin.Context, status int, msg string) {
 	})
 }
 
+func v1BindJSON(c *gin.Context, dst any, badReqMsg string) bool {
+	if err := c.ShouldBindJSON(dst); err != nil {
+		if middleware.IsMaxBytesError(err) {
+			v1Fail(c, http.StatusRequestEntityTooLarge, "Request payload too large")
+			return false
+		}
+		v1Fail(c, http.StatusBadRequest, badReqMsg)
+		return false
+	}
+	return true
+}
+
 func v1WriteErr(c *gin.Context, err error) {
 	if err == nil {
+		return
+	}
+	if middleware.IsMaxBytesError(err) {
+		v1Fail(c, http.StatusRequestEntityTooLarge, "Request payload too large")
 		return
 	}
 	if ae, ok := service.AsAppError(err); ok {

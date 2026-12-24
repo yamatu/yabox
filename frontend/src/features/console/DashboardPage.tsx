@@ -16,8 +16,13 @@ import {
   Activity,
   AlertCircle,
   ArrowDownRight,
+  ArrowRight,
   ArrowUpRight,
   BarChart3,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Circle,
   Coins,
   Cpu,
   Database,
@@ -26,6 +31,7 @@ import {
   FileSearch,
   MessageSquare,
   RefreshCw,
+  Rocket,
   Server,
   ShieldCheck,
   Trash2,
@@ -34,21 +40,28 @@ import {
   UserPlus,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   clearSystemCache,
   getAuditLogs,
+  getConsoleGateways,
+  getConsoleNodes,
   getConsoleOverview,
+  getConsolePlans,
+  getGroups,
   getOpsFailedJobs,
   getOpsQueues,
   getOpsStatus,
   getOrderMetrics,
+  getSettings,
   getTrafficRank,
   triggerStatRollup,
 } from '@/api/console';
 import { cn } from '@/lib/cn';
 import { runtime } from '@/lib/runtime';
+import { useSessionStore } from '@/stores/session';
 import {
   Badge,
   Button,
@@ -188,12 +201,151 @@ function MetricTile({
   );
 }
 
+const ONBOARDING_HIDDEN_KEY = 'console.onboarding.hidden';
+
 export function DashboardPage() {
   const { t, dateLocale } = useOpsT();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currency = useCurrencySymbol();
+  const role = useSessionStore((s) => s.role);
   const basePath = runtime.consolePrefix.replace(/\/+$/, '');
+
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ONBOARDING_HIDDEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [onboardingCollapsed, setOnboardingCollapsed] = useState(false);
+
+  const shouldCheckOnboarding = role === 'admin' && !onboardingDismissed;
+
+  const siteSettingsQuery = useQuery({
+    queryKey: ['console', 'onboarding', 'settings-site'],
+    queryFn: () => getSettings('site'),
+    enabled: shouldCheckOnboarding,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const onboardingGroupsQuery = useQuery({
+    queryKey: ['console', 'groups'],
+    queryFn: getGroups,
+    enabled: shouldCheckOnboarding,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const onboardingPlansQuery = useQuery({
+    queryKey: ['console', 'plans'],
+    queryFn: getConsolePlans,
+    enabled: shouldCheckOnboarding,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const onboardingNodesQuery = useQuery({
+    queryKey: ['console', 'onboarding', 'nodes'],
+    queryFn: () => getConsoleNodes(),
+    enabled: shouldCheckOnboarding,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const onboardingGatewaysQuery = useQuery({
+    queryKey: ['console', 'gateways'],
+    queryFn: getConsoleGateways,
+    enabled: shouldCheckOnboarding,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const onboardingChecks = useMemo(() => {
+    const rawAppUrl = String(siteSettingsQuery.data?.app_url ?? '').trim();
+    const appUrlReady = /^https?:\/\/[^/\s]+/i.test(rawAppUrl);
+    const groupsReady = (onboardingGroupsQuery.data?.length ?? 0) > 0;
+    const plansReady = (onboardingPlansQuery.data?.length ?? 0) > 0;
+    const nodesReady = (onboardingNodesQuery.data?.length ?? 0) > 0;
+    const gateways = onboardingGatewaysQuery.data ?? [];
+    const gatewaysReady = gateways.some((g) => g.enable);
+
+    return [
+      {
+        key: 'site',
+        ready: appUrlReady,
+        title: t('dash.onboardSiteTitle'),
+        desc: t('dash.onboardSiteDesc'),
+        cta: t('dash.onboardSiteBtn'),
+        path: `${basePath}/settings`,
+      },
+      {
+        key: 'groups',
+        ready: groupsReady,
+        title: t('dash.onboardGroupsTitle'),
+        desc: t('dash.onboardGroupsDesc'),
+        cta: t('dash.onboardGroupsBtn'),
+        path: `${basePath}/groups-routes`,
+      },
+      {
+        key: 'plans',
+        ready: plansReady,
+        title: t('dash.onboardPlansTitle'),
+        desc: t('dash.onboardPlansDesc'),
+        cta: t('dash.onboardPlansBtn'),
+        path: `${basePath}/plans`,
+      },
+      {
+        key: 'nodes',
+        ready: nodesReady,
+        title: t('dash.onboardNodesTitle'),
+        desc: t('dash.onboardNodesDesc'),
+        cta: t('dash.onboardNodesBtn'),
+        path: `${basePath}/nodes`,
+      },
+      {
+        key: 'gateways',
+        ready: gatewaysReady,
+        title: t('dash.onboardGatewaysTitle'),
+        desc:
+          !gatewaysReady && gateways.length > 0
+            ? t('dash.onboardGatewaysDisabledHint', { count: gateways.length })
+            : t('dash.onboardGatewaysDesc'),
+        cta: t('dash.onboardGatewaysBtn'),
+        path: `${basePath}/gateways`,
+      },
+    ];
+  }, [
+    siteSettingsQuery.data,
+    onboardingGroupsQuery.data,
+    onboardingPlansQuery.data,
+    onboardingNodesQuery.data,
+    onboardingGatewaysQuery.data,
+    basePath,
+    t,
+  ]);
+
+  const onboardingLoading =
+    siteSettingsQuery.isLoading ||
+    onboardingGroupsQuery.isLoading ||
+    onboardingPlansQuery.isLoading ||
+    onboardingNodesQuery.isLoading ||
+    onboardingGatewaysQuery.isLoading;
+  const onboardingReadyCount = onboardingChecks.filter((c) => c.ready).length;
+  const showOnboardingCard =
+    shouldCheckOnboarding &&
+    !onboardingLoading &&
+    onboardingReadyCount < onboardingChecks.length;
+
+  const dismissOnboarding = () => {
+    setOnboardingDismissed(true);
+    try {
+      localStorage.setItem(ONBOARDING_HIDDEN_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [orderRange, setOrderRange] = useState<RangePreset>('30d');
   const [customStart, setCustomStart] = useState(() => {
@@ -580,6 +732,113 @@ export function DashboardPage() {
           </div>
         }
       />
+
+      {/* Collapsible Admin Onboarding & Readiness Checklist (auto-hides when all 5 items are ready) */}
+      {showOnboardingCard ? (
+        <Card className="border-[var(--accent-primary)]/25 bg-gradient-to-br from-[var(--accent-soft)]/35 via-[var(--surface-card)] to-[var(--surface-card)]">
+          <CardHeader className="flex-col gap-3 pb-3 sm:flex-row sm:items-center">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+                <Rocket className="h-4.5 w-4.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle>{t('dash.onboardTitle')}</CardTitle>
+                  <Badge variant="primary" size="sm">
+                    {t('dash.onboardProgress', {
+                      done: onboardingReadyCount,
+                      total: onboardingChecks.length,
+                    })}
+                  </Badge>
+                </div>
+                <CardDescription className="mt-0.5">{t('dash.onboardDesc')}</CardDescription>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setOnboardingCollapsed((prev) => !prev)}
+                leftIcon={
+                  onboardingCollapsed ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  )
+                }
+              >
+                {onboardingCollapsed ? t('dash.onboardExpand') : t('dash.onboardCollapse')}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={dismissOnboarding}
+                leftIcon={<X className="h-3.5 w-3.5" />}
+                className="text-[var(--ink-muted)]"
+              >
+                {t('dash.onboardDismiss')}
+              </Button>
+            </div>
+          </CardHeader>
+
+          <CardContent className="space-y-3 pt-0">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+              <div
+                className="h-full rounded-full bg-[var(--accent-primary)] transition-all duration-300"
+                style={{
+                  width: `${Math.round((onboardingReadyCount / onboardingChecks.length) * 100)}%`,
+                }}
+              />
+            </div>
+
+            {!onboardingCollapsed ? (
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-5">
+                {onboardingChecks.map((step, idx) => (
+                  <div
+                    key={step.key}
+                    className={cn(
+                      'flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-colors',
+                      step.ready
+                        ? 'border-emerald-500/25 bg-emerald-500/[0.03]'
+                        : 'border-[var(--border-default)] bg-[var(--surface-card)] hover:border-[var(--accent-primary)]/40',
+                    )}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+                          {step.ready ? (
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                          ) : (
+                            <Circle className="h-4 w-4 shrink-0 text-[var(--ink-muted)]/60" />
+                          )}
+                          <span>
+                            {idx + 1}. {step.title}
+                          </span>
+                        </span>
+                        <Badge variant={step.ready ? 'success' : 'warning'} size="sm">
+                          {step.ready ? t('dash.onboardDone') : t('dash.onboardTodo')}
+                        </Badge>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                        {step.desc}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant={step.ready ? 'ghost' : 'outline'}
+                      onClick={() => navigate(step.path)}
+                      rightIcon={<ArrowRight className="h-3 w-3" />}
+                      className="h-7 w-full justify-between px-2.5 text-xs"
+                    >
+                      {step.cta}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
 
       {/* 8 Hairline KPI Tiles */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">

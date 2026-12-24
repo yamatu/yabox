@@ -390,7 +390,7 @@ export function DataTable<T>({
                   }
                 }}
                 placeholder={resolvedSearchPlaceholder}
-                className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/80 transition-colors focus:border-[var(--ink-primary)]/45 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/15"
+                className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/80 transition-all duration-150 hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/20"
               />
             </div>
           ) : (
@@ -404,7 +404,7 @@ export function DataTable<T>({
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-sm">
             <thead>
-              <tr className="border-b border-[var(--border-default)] bg-[var(--surface-subtle)]/45">
+              <tr className="border-b border-[var(--border-default)] bg-[var(--surface-subtle)]/65">
                 {selectable ? (
                   <th className="w-10 px-4 py-2.5 text-left">
                     <input
@@ -488,7 +488,7 @@ export function DataTable<T>({
                       key={key}
                       onClick={onRowClick ? () => onRowClick(row) : undefined}
                       className={cn(
-                        'transition-colors hover:bg-[var(--surface-subtle)]/40',
+                        'transition-colors duration-150 hover:bg-[var(--surface-subtle)]/55',
                         isSelected ? 'bg-[var(--accent-soft)]/50' : '',
                         onRowClick ? 'cursor-pointer' : '',
                       )}
@@ -550,7 +550,7 @@ export function DataTable<T>({
                         value={String(selectedPageSize)}
                         onChange={(e) => handlePageSizeSelect(e.target.value)}
                         aria-label={t('common.pageSizeLabel')}
-                        className="h-7 appearance-none rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] pl-2.5 pr-7 text-xs font-medium text-[var(--ink-primary)] tabular-nums transition-colors hover:border-[var(--border-strong)] focus:border-[var(--ink-primary)]/45 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/15 cursor-pointer"
+                        className="h-7 appearance-none rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] pl-2.5 pr-7 text-xs font-medium text-[var(--ink-primary)] tabular-nums transition-colors hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/20 cursor-pointer [&_option]:bg-[var(--surface-card)] [&_option]:text-[var(--ink-primary)]"
                       >
                         {pageSizeOptions.map((opt) => (
                           <option key={String(opt)} value={String(opt)}>

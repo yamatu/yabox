@@ -8,6 +8,7 @@ import { exchangeSessionToken } from '@/api/auth';
 import { ApiError } from '@/api/client';
 import { Button, Spinner } from '@/components/ui';
 import { AuthShell } from './AuthShell';
+import { sanitizeRedirectPath } from './redirect';
 
 export function AuthCallbackPage() {
   const { t } = useT();
@@ -21,7 +22,8 @@ export function AuthCallbackPage() {
   useEffect(() => {
     const code = searchParams.get('code') || searchParams.get('verify') || undefined;
     const token = searchParams.get('token') || undefined;
-    const redirect = searchParams.get('redirect') || undefined;
+    const rawRedirect = searchParams.get('redirect');
+    const safeTarget = sanitizeRedirectPath(rawRedirect, '/dashboard');
 
     if (!code && !token) {
       setError(t('auth.exchangeFailed'));
@@ -29,16 +31,16 @@ export function AuthCallbackPage() {
     }
 
     let cancelled = false;
-    void exchangeSessionToken({ code, token, redirect })
+    void exchangeSessionToken({
+      code,
+      token,
+      redirect: rawRedirect ? safeTarget : undefined,
+    })
       .then(async (session) => {
         if (cancelled) return;
         applyAuthSession(session);
         await refreshProfile().catch(() => null);
         toast.success(t('auth.exchangeSuccess'));
-        const safeTarget =
-          redirect && redirect.startsWith('/') && !redirect.startsWith('//')
-            ? redirect
-            : '/dashboard';
         navigate(safeTarget, { replace: true });
       })
       .catch((err) => {

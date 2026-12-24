@@ -15,6 +15,7 @@ import (
 
 	"yabox/internal/config"
 	"yabox/internal/database"
+	"yabox/internal/middleware"
 	"yabox/internal/model"
 	"yabox/internal/nodesvc"
 	"yabox/internal/payment"
@@ -27,6 +28,10 @@ import (
 // into uniform neutral API_SPEC.md JSON error envelopes without leaking internals.
 func writeErr(c *gin.Context, err error) {
 	if err == nil {
+		return
+	}
+	if middleware.IsMaxBytesError(err) {
+		resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Request payload too large")
 		return
 	}
 	if ae, ok := service.AsAppError(err); ok {
@@ -75,6 +80,31 @@ func writeErr(c *gin.Context, err error) {
 	}
 
 	resp.InternalError(c, "Internal server error")
+}
+
+// bindJSON decodes JSON into dst, returning 413 Payload Too Large when http.MaxBytesReader triggers
+// and 400 Bad Request for malformed payloads.
+func bindJSON(c *gin.Context, dst any, badReqMsg string) bool {
+	if err := c.ShouldBindJSON(dst); err != nil {
+		if middleware.IsMaxBytesError(err) {
+			resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Request payload too large")
+			return false
+		}
+		resp.BadRequest(c, resp.CodeInvalidInput, badReqMsg)
+		return false
+	}
+	return true
+}
+
+// requireAdminActor provides defense-in-depth enforcement that the current caller is a full administrator
+// (is_admin=true, not merely is_staff=true) on privileged Operator Console endpoints.
+func requireAdminActor(c *gin.Context) (*model.User, bool) {
+	u := middleware.CurrentUser(c)
+	if u == nil || !u.IsAdmin {
+		resp.Forbidden(c, "Administrator privileges required")
+		return nil, false
+	}
+	return u, true
 }
 
 func parseIDParam(c *gin.Context, name string) (int64, bool) {

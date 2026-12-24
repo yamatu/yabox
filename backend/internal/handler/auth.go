@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -16,6 +18,7 @@ type AuthHandler struct {
 	cfg      *config.Config
 	services *service.Container
 	authMW   *middleware.AuthMiddleware
+	rl       *middleware.RateLimiter
 }
 
 // NewAuthHandler constructs an AuthHandler.
@@ -30,17 +33,29 @@ func NewAuthHandler(cfg *config.Config, services *service.Container, authMW *mid
 	}
 }
 
-// RegisterRoutes mounts {api}/session/* endpoints.
+// SetRateLimiter attaches a RateLimiter for brute-force protection on auth endpoints.
+func (h *AuthHandler) SetRateLimiter(rl *middleware.RateLimiter) {
+	h.rl = rl
+}
+
+func (h *AuthHandler) limitIP(prefix string, limit int, window time.Duration) gin.HandlerFunc {
+	if h.rl == nil {
+		return func(c *gin.Context) { c.Next() }
+	}
+	return h.rl.ByIP(prefix, limit, window)
+}
+
+// RegisterRoutes mounts {api}/session/* endpoints with tight brute-force rate limits.
 func (h *AuthHandler) RegisterRoutes(rg *gin.RouterGroup) {
-	rg.POST("/signin", h.SignIn)
-	rg.POST("/signup", h.SignUp)
+	rg.POST("/signin", h.limitIP("auth:signin", 30, time.Minute), h.SignIn)
+	rg.POST("/signup", h.limitIP("auth:signup", 20, time.Minute), h.SignUp)
 	rg.POST("/signout", h.authMW.OptionalUserAuth(), h.SignOut)
-	rg.POST("/otp", h.SendOTP)
-	rg.POST("/recover", h.Recover)
-	rg.POST("/magic-link", h.MagicLink)
-	rg.GET("/exchange", h.Exchange)
+	rg.POST("/otp", h.limitIP("auth:otp", 15, time.Minute), h.SendOTP)
+	rg.POST("/recover", h.limitIP("auth:recover", 15, time.Minute), h.Recover)
+	rg.POST("/magic-link", h.limitIP("auth:magic", 15, time.Minute), h.MagicLink)
+	rg.GET("/exchange", h.limitIP("auth:exchange", 30, time.Minute), h.Exchange)
 	rg.POST("/handoff", h.authMW.UserAuth(), h.Handoff)
-	rg.POST("/oauth/tg", h.TelegramOAuth)
+	rg.POST("/oauth/tg", h.limitIP("auth:tg", 30, time.Minute), h.TelegramOAuth)
 }
 
 func (h *AuthHandler) writeAuthSession(c *gin.Context, res *service.AuthResult) {
@@ -61,8 +76,7 @@ func (h *AuthHandler) SignIn(c *gin.Context) {
 		Remember     bool   `json:"remember"`
 		CaptchaToken string `json:"captcha_token"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid sign-in payload")
+	if !bindJSON(c, &body, "Invalid sign-in payload") {
 		return
 	}
 	res, err := h.services.Auth.SignIn(c.Request.Context(), service.SignInInput{
@@ -89,8 +103,7 @@ func (h *AuthHandler) SignUp(c *gin.Context) {
 		OTPCode      string `json:"otp_code"`
 		CaptchaToken string `json:"captcha_token"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid sign-up payload")
+	if !bindJSON(c, &body, "Invalid sign-up payload") {
 		return
 	}
 	res, err := h.services.Auth.SignUp(c.Request.Context(), service.SignUpInput{
@@ -127,8 +140,7 @@ func (h *AuthHandler) SendOTP(c *gin.Context) {
 		Purpose      string `json:"purpose"`
 		CaptchaToken string `json:"captcha_token"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid OTP request")
+	if !bindJSON(c, &body, "Invalid OTP request") {
 		return
 	}
 	cooldown, err := h.services.Auth.SendOTP(c.Request.Context(), service.SendOTPInput{
@@ -151,8 +163,7 @@ func (h *AuthHandler) Recover(c *gin.Context) {
 		OTPCode     string `json:"otp_code"`
 		NewPassword string `json:"new_password"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid recovery payload")
+	if !bindJSON(c, &body, "Invalid recovery payload") {
 		return
 	}
 	if err := h.services.Auth.RecoverPassword(c.Request.Context(), service.RecoverInput{
@@ -173,8 +184,7 @@ func (h *AuthHandler) MagicLink(c *gin.Context) {
 		Email    string `json:"email"`
 		Redirect string `json:"redirect"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid magic-link payload")
+	if !bindJSON(c, &body, "Invalid magic-link payload") {
 		return
 	}
 	ctx := c.Request.Context()
@@ -187,6 +197,12 @@ func (h *AuthHandler) MagicLink(c *gin.Context) {
 
 // Exchange handles GET {api}/session/exchange?code=<temp_token> (or ?token=...).
 func (h *AuthHandler) Exchange(c *gin.Context) {
+	if rawRedir := c.Query("redirect"); strings.TrimSpace(rawRedir) != "" {
+		if _, err := service.ValidateLocalRedirect(rawRedir); err != nil {
+			resp.ValidationError(c, "Invalid redirect URL", map[string]string{"redirect": err.Error()})
+			return
+		}
+	}
 	code := strings.TrimSpace(c.Query("code"))
 	if code == "" {
 		code = strings.TrimSpace(c.Query("token"))
@@ -204,7 +220,10 @@ func (h *AuthHandler) Handoff(c *gin.Context) {
 	var body struct {
 		Redirect string `json:"redirect"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil && middleware.IsMaxBytesError(err) {
+		resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Request payload too large")
+		return
+	}
 
 	ctx := c.Request.Context()
 	res, err := h.services.Auth.CreateQuickLoginURL(
@@ -235,8 +254,7 @@ func (h *AuthHandler) TelegramOAuth(c *gin.Context) {
 		AuthDate  flexInt64 `json:"auth_date"`
 		Hash      string    `json:"hash"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid Telegram authentication payload")
+	if !bindJSON(c, &body, "Invalid Telegram authentication payload") {
 		return
 	}
 	res, err := h.services.Auth.TelegramLogin(c.Request.Context(), service.TelegramAuthPayload{

@@ -74,6 +74,16 @@ func (w *headerSanitizingWriter) sanitize() {
 	} else {
 		h.Set("Server", w.serverHeader)
 	}
+	// Standard neutral defensive headers (zero framework/FOFA fingerprints).
+	if h.Get("X-Content-Type-Options") == "" {
+		h.Set("X-Content-Type-Options", "nosniff")
+	}
+	if h.Get("X-Frame-Options") == "" {
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+	}
+	if h.Get("Referrer-Policy") == "" {
+		h.Set("Referrer-Policy", "same-origin")
+	}
 	for k, v := range w.customHeaders {
 		if strings.TrimSpace(k) != "" {
 			h.Set(k, v)

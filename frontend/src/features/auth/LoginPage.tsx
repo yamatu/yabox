@@ -10,6 +10,7 @@ import { Button, Input, Tabs } from '@/components/ui';
 import type { TelegramAuthPayload } from '@/types/common';
 import { AuthShell } from './AuthShell';
 import { CaptchaWidget } from './CaptchaWidget';
+import { sanitizeRedirectPath } from './redirect';
 
 declare global {
   interface Window {
@@ -38,6 +39,8 @@ export function LoginPage() {
   const [magicSent, setMagicSent] = useState(false);
   const tgContainerRef = useRef<HTMLDivElement>(null);
 
+  const safeRedirectTarget = sanitizeRedirectPath(searchParams.get('redirect'), '/dashboard');
+
   const handleCaptchaToken = useCallback((tok: string | null) => {
     setCaptchaToken(tok);
   }, []);
@@ -50,8 +53,10 @@ export function LoginPage() {
       const params = new URLSearchParams();
       if (code) params.set('code', code);
       if (token) params.set('token', token);
-      const redir = searchParams.get('redirect');
-      if (redir) params.set('redirect', redir);
+      const rawRedirect = searchParams.get('redirect');
+      if (rawRedirect) {
+        params.set('redirect', sanitizeRedirectPath(rawRedirect, '/dashboard'));
+      }
       navigate(`/auth/exchange?${params.toString()}`, { replace: true });
     }
   }, [searchParams, navigate]);
@@ -77,14 +82,14 @@ export function LoginPage() {
         .then(async (session) => {
           applyAuthSession(session);
           await refreshProfile().catch(() => null);
-          navigate('/dashboard', { replace: true });
+          navigate(safeRedirectTarget, { replace: true });
         })
         .catch((err) => {
           toast.error(err instanceof ApiError ? err.message : t('common.errorGeneric'));
         })
         .finally(() => setSubmitting(false));
     }
-  }, [searchParams, applyAuthSession, refreshProfile, navigate, t]);
+  }, [searchParams, applyAuthSession, refreshProfile, navigate, safeRedirectTarget, t]);
 
   // Mount official Telegram Login Widget when enabled in bootstrap
   useEffect(() => {
@@ -97,7 +102,7 @@ export function LoginPage() {
         const session = await signInWithTelegram(user);
         applyAuthSession(session);
         await refreshProfile().catch(() => null);
-        navigate('/dashboard', { replace: true });
+        navigate(safeRedirectTarget, { replace: true });
       } catch (err) {
         toast.error(err instanceof ApiError ? err.message : t('common.errorGeneric'));
       } finally {
@@ -127,6 +132,7 @@ export function LoginPage() {
     applyAuthSession,
     refreshProfile,
     navigate,
+    safeRedirectTarget,
     t,
   ]);
 
@@ -144,12 +150,7 @@ export function LoginPage() {
         remember,
         captcha_token: captchaToken ?? undefined,
       });
-      const redirect = searchParams.get('redirect');
-      const target =
-        redirect && redirect.startsWith('/') && !redirect.startsWith('//')
-          ? redirect
-          : '/dashboard';
-      navigate(target, { replace: true });
+      navigate(safeRedirectTarget, { replace: true });
     } catch (err) {
       setCaptchaResetKey((k) => k + 1);
       toast.error(err instanceof ApiError ? err.message : t('common.errorGeneric'));
@@ -164,7 +165,7 @@ export function LoginPage() {
     try {
       await requestMagicLink({
         email: email.trim(),
-        redirect: '/dashboard',
+        redirect: safeRedirectTarget,
       });
       setMagicSent(true);
       toast.success(t('auth.magicLinkSent'));
@@ -179,6 +180,8 @@ export function LoginPage() {
 
   return (
     <AuthShell
+      title={t('auth.loginTitle')}
+      subtitle={t('auth.loginSubtitle')}
       footer={
         bootstrap?.auth?.registration_open !== false ? (
           <span>
@@ -242,7 +245,7 @@ export function LoginPage() {
               <button
                 type="button"
                 onClick={() => setShowPassword((v) => !v)}
-                className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                className="rounded p-1 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)] cursor-pointer"
                 aria-label={t('auth.togglePassword')}
               >
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -317,7 +320,7 @@ export function LoginPage() {
         <div className="mt-5">
           <div className="relative my-4 flex items-center justify-center">
             <div className="h-px w-full bg-[var(--border-default)]" />
-            <span className="bg-[var(--surface-card)] px-3 text-[11px] font-medium text-[var(--ink-muted)]">
+            <span className="bg-[var(--surface-elevated)] px-3 text-[11px] font-medium text-[var(--ink-muted)]">
               {t('common.or')}
             </span>
             <div className="h-px w-full bg-[var(--border-default)]" />

@@ -216,10 +216,10 @@ func (e *SubEngine) Render(ctx context.Context, req SubRequest) (*SubResponse, e
 		}
 	}
 
-	// 5. Neutral brand name resolution (NEVER "XBoard", "V2Board", or "Yabox").
+	// 5. Neutral brand name resolution (NEVER "XBoard", "V2Board", or "Yabox"), scrubbed of CRLF.
 	rawAppName := e.getString(ctx, "app_name", "")
-	brandName := NeutralBrandName(rawAppName, e.brandFallback)
-	appURL := strings.TrimSpace(e.getString(ctx, "app_url", ""))
+	brandName := stripHeaderCRLF(NeutralBrandName(rawAppName, e.brandFallback))
+	appURL := stripHeaderCRLF(strings.TrimSpace(e.getString(ctx, "app_url", "")))
 
 	opts := RenderOptions{
 		User:        req.User,
@@ -327,6 +327,11 @@ func (e *SubEngine) Render(ctx context.Context, req SubRequest) (*SubResponse, e
 
 	if err != nil {
 		return nil, err
+	}
+
+	// Defense-in-depth: strip any CR/LF/NUL characters from every outgoing response header.
+	for k, v := range headers {
+		headers[k] = stripHeaderCRLF(v)
 	}
 
 	return &SubResponse{
@@ -456,13 +461,24 @@ func protocolPrefix(n *ResolvedNode) string {
 }
 
 func formatContentDisposition(brandName, ext string) string {
-	safe := asciiSafeFilename(brandName)
-	encoded := url.PathEscape(brandName)
-	if ext != "" {
-		safe += ext
-		encoded += ext
+	cleanBrand := stripHeaderCRLF(brandName)
+	cleanExt := stripHeaderCRLF(ext)
+	safe := asciiSafeFilename(cleanBrand)
+	encoded := url.PathEscape(cleanBrand)
+	if cleanExt != "" {
+		safe += cleanExt
+		encoded += url.PathEscape(cleanExt)
 	}
 	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safe, encoded)
+}
+
+func stripHeaderCRLF(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == 0 {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func asciiSafeFilename(name string) string {

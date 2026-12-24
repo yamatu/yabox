@@ -274,6 +274,9 @@ func (h *ConsoleSystemHandler) OpsFailedJobs(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) OpsAuditLogs(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	page, perPage, showAll := parseAdminPageArgs(c, 20)
 	qStr := strings.TrimSpace(c.Query("q"))
 	ctx := c.Request.Context()
@@ -334,6 +337,9 @@ func (h *ConsoleSystemHandler) OpsAuditLogs(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) OpsClearCache(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	h.services.Setting.Invalidate(c.Request.Context())
 	resp.OK(c, gin.H{"cleared": true})
 }
@@ -359,6 +365,9 @@ func (h *ConsoleSystemHandler) OpsStatRollup(c *gin.Context) {
 // --- Settings ---
 
 func (h *ConsoleSystemHandler) GetSettings(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	ctx := c.Request.Context()
 	if group := strings.TrimSpace(c.Query("group")); group != "" {
 		data, err := h.services.Setting.GetGroup(ctx, group, true)
@@ -386,6 +395,9 @@ func (h *ConsoleSystemHandler) GetSettings(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) GetSettingsByGroup(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	group := strings.TrimSpace(c.Param("group"))
 	data, err := h.services.Setting.GetGroup(c.Request.Context(), group, true)
 	if err != nil {
@@ -396,9 +408,11 @@ func (h *ConsoleSystemHandler) GetSettingsByGroup(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) SaveSettings(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	var body map[string]any
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid settings payload")
+	if !bindJSON(c, &body, "Invalid settings payload") {
 		return
 	}
 	if err := h.services.Setting.SaveBatch(c.Request.Context(), body); err != nil {
@@ -409,6 +423,9 @@ func (h *ConsoleSystemHandler) SaveSettings(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) SendTestMail(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	var body struct {
 		To string `json:"to"`
 	}
@@ -428,6 +445,9 @@ func (h *ConsoleSystemHandler) SendTestMail(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) SetTelegramWebhook(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	var body struct {
 		WebhookURL string `json:"webhook_url"`
 	}
@@ -484,13 +504,15 @@ func (h *ConsoleSystemHandler) GetMailTemplateOrThemes(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) SaveMailTemplate(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	name := strings.TrimSpace(c.Param("name"))
 	var body struct {
 		Subject string `json:"subject"`
 		Content string `json:"content"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid mail template payload")
+	if !bindJSON(c, &body, "Invalid mail template payload") {
 		return
 	}
 	if err := h.services.MailTemplate.SaveTemplate(c.Request.Context(), name, body.Subject, body.Content); err != nil {
@@ -616,12 +638,14 @@ func (h *ConsoleSystemHandler) ListSubTemplates(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) SaveSubTemplate(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	name := strings.TrimSpace(c.Param("name"))
 	var body struct {
 		Content string `json:"content"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid subscribe template payload")
+	if !bindJSON(c, &body, "Invalid subscribe template payload") {
 		return
 	}
 	ctx := c.Request.Context()
@@ -693,9 +717,11 @@ func (h *ConsoleSystemHandler) GetGatewayDriverSchema(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) CreateGateway(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	var body payment.SaveGatewayInput
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid gateway payload")
+	if !bindJSON(c, &body, "Invalid gateway payload") {
 		return
 	}
 	body.ID = nil
@@ -725,14 +751,16 @@ func (h *ConsoleSystemHandler) CreateGateway(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) PutGatewayOrReorder(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	param := strings.TrimSpace(c.Param("id"))
 	ctx := c.Request.Context()
 	if param == "reorder" {
 		var body struct {
 			IDs []int64 `json:"ids"`
 		}
-		if err := c.ShouldBindJSON(&body); err != nil {
-			resp.BadRequest(c, resp.CodeInvalidInput, "Invalid reorder payload")
+		if !bindJSON(c, &body, "Invalid reorder payload") {
 			return
 		}
 		if err := h.services.Payment.Reorder(ctx, body.IDs); err != nil {
@@ -749,8 +777,7 @@ func (h *ConsoleSystemHandler) PutGatewayOrReorder(c *gin.Context) {
 		return
 	}
 	var body payment.SaveGatewayInput
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid gateway payload")
+	if !bindJSON(c, &body, "Invalid gateway payload") {
 		return
 	}
 	body.ID = &id
@@ -779,6 +806,9 @@ func (h *ConsoleSystemHandler) PutGatewayOrReorder(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) ToggleGateway(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	id, ok := parseIDParam(c, "id")
 	if !ok {
 		return
@@ -792,6 +822,9 @@ func (h *ConsoleSystemHandler) ToggleGateway(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) DeleteGateway(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	id, ok := parseIDParam(c, "id")
 	if !ok {
 		return
@@ -1276,9 +1309,11 @@ func (h *ConsoleSystemHandler) UpdateFavicon(c *gin.Context) {
 // --- Migration Wizard ---
 
 func (h *ConsoleSystemHandler) MigrationInspect(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	var req migrate.InspectRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid migration inspect payload")
+	if !bindJSON(c, &req, "Invalid migration inspect payload") {
 		return
 	}
 	report, err := h.inspector.InspectDSN(c.Request.Context(), req)
@@ -1290,6 +1325,9 @@ func (h *ConsoleSystemHandler) MigrationInspect(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) MigrationImport(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	ctx := c.Request.Context()
 	ct := strings.ToLower(c.GetHeader("Content-Type"))
 
@@ -1297,9 +1335,17 @@ func (h *ConsoleSystemHandler) MigrationImport(c *gin.Context) {
 	if strings.Contains(ct, "multipart/form-data") {
 		fh, err := c.FormFile("archive")
 		if err != nil {
+			if middleware.IsMaxBytesError(err) {
+				resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Snapshot archive exceeds upload limit")
+				return
+			}
 			fh, err = c.FormFile("file")
 		}
 		if err != nil {
+			if middleware.IsMaxBytesError(err) {
+				resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Snapshot archive exceeds upload limit")
+				return
+			}
 			resp.BadRequest(c, resp.CodeInvalidInput, "Snapshot archive file is required (field 'archive')")
 			return
 		}
@@ -1337,8 +1383,7 @@ func (h *ConsoleSystemHandler) MigrationImport(c *gin.Context) {
 		Truncate    bool   `json:"truncate"`
 		Verify      bool   `json:"verify"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid migration import payload")
+	if !bindJSON(c, &body, "Invalid migration import payload") {
 		return
 	}
 	report, err := h.importer.ImportFromDSN(ctx, h.db, migrate.ImportOptions{
@@ -1358,6 +1403,9 @@ func (h *ConsoleSystemHandler) MigrationImport(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) MigrationExport(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	maskSecrets := strings.EqualFold(strings.TrimSpace(c.Query("mask_secrets")), "true")
 	encKey := strings.TrimSpace(c.Query("encrypt_key"))
 
@@ -1373,6 +1421,9 @@ func (h *ConsoleSystemHandler) MigrationExport(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) MigrationFleetConfigs(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	ctx := c.Request.Context()
 	format := strings.TrimSpace(c.DefaultQuery("format", "v2bx"))
 	mode := strings.TrimSpace(c.DefaultQuery("mode", "native"))
@@ -1392,10 +1443,16 @@ func (h *ConsoleSystemHandler) MigrationFleetConfigs(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) MigrationBridgeStatus(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	resp.OK(c, h.buildBridgeStatus(c))
 }
 
 func (h *ConsoleSystemHandler) MigrationUpdateBridge(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	var body struct {
 		NodeBridgeEnabled *bool    `json:"node_bridge_enabled"`
 		SubBridgeEnabled  *bool    `json:"sub_bridge_enabled"`
@@ -1403,8 +1460,7 @@ func (h *ConsoleSystemHandler) MigrationUpdateBridge(c *gin.Context) {
 		AllowedCIDRs      []string `json:"allowed_cidrs"`
 		SunsetAt          *string  `json:"sunset_at"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid bridge config payload")
+	if !bindJSON(c, &body, "Invalid bridge config payload") {
 		return
 	}
 

@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRight,
   CheckCircle2,
   Gift,
   Search,
@@ -220,6 +222,7 @@ export function GiftCardsPage() {
               }}
               placeholder={t('giftCards.inputPlaceholder')}
               leftAddon={<Gift className="h-4 w-4" />}
+              className="font-mono tracking-wide"
               containerClassName="flex-1"
               required
             />
@@ -237,9 +240,9 @@ export function GiftCardsPage() {
           {/* Live Gift Card Preview */}
           {preview ? (
             <div
-              className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/40"
+              className="ui-scale-in overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/50"
               style={
-                preview.template.theme_color
+                preview.template.theme_color && /^#[0-9a-fA-F]{3,8}$/.test(preview.template.theme_color)
                   ? { borderTopWidth: '3px', borderTopColor: preview.template.theme_color }
                   : undefined
               }
@@ -308,22 +311,29 @@ export function GiftCardsPage() {
 
           {/* Post-Redeem Confirmation */}
           {redeemResult ? (
-            <div className="space-y-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4">
-              <div className="flex items-center gap-2 text-sm font-medium text-emerald-700 dark:text-emerald-300">
-                <CheckCircle2 className="h-4 w-4" />
-                <span>
-                  {t('giftCards.redeemedSuccess')} · {redeemResult.template_name}
-                </span>
-              </div>
-              {redeemedChips.length > 0 ? (
-                <div className="flex flex-wrap gap-2">
-                  {redeemedChips.map((chip, idx) => (
-                    <Badge key={idx} variant="success">
-                      {chip}
-                    </Badge>
-                  ))}
+            <div className="ui-scale-in flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4">
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>
+                    {t('giftCards.redeemedSuccess')} · {redeemResult.template_name}
+                  </span>
                 </div>
-              ) : null}
+                {redeemedChips.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {redeemedChips.map((chip, idx) => (
+                      <Badge key={idx} variant="success">
+                        {chip}
+                      </Badge>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+              <Link to="/dashboard">
+                <Button size="sm" variant="outline" rightIcon={<ArrowRight className="h-3.5 w-3.5" />}>
+                  {t('giftCards.goDashboard')}
+                </Button>
+              </Link>
             </div>
           ) : null}
         </CardContent>
@@ -341,6 +351,7 @@ export function GiftCardsPage() {
             rowKey={(r) => r.id}
             loading={historyQuery.isLoading}
             emptyTitle={t('giftCards.noHistory')}
+            emptyDescription={t('giftCards.noHistoryDesc')}
             pagination={
               historyQuery.data?.meta
                 ? {

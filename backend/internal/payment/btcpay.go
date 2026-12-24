@@ -137,6 +137,8 @@ func (d *BTCPayDriver) VerifyNotify(ctx context.Context, cfg map[string]any, req
 		Type      string `json:"type"`
 		StoreID   string `json:"storeId"`
 		InvoiceID string `json:"invoiceId"`
+		Amount    string `json:"amount"`
+		Currency  string `json:"currency"`
 		Metadata  struct {
 			OrderID string `json:"orderId"`
 		} `json:"metadata"`
@@ -158,8 +160,10 @@ func (d *BTCPayDriver) VerifyNotify(ctx context.Context, cfg map[string]any, req
 	}
 
 	tradeNo := strings.TrimSpace(event.Metadata.OrderID)
+	amtStr := strings.TrimSpace(event.Amount)
+	curStr := strings.ToUpper(strings.TrimSpace(event.Currency))
 	if tradeNo == "" && event.InvoiceID != "" {
-		fetchedOrderID, settled, err := d.fetchInvoiceOrderID(ctx, cfg, event.InvoiceID)
+		fetchedOrderID, fetchedAmt, fetchedCur, settled, err := d.fetchInvoiceDetails(ctx, cfg, event.InvoiceID)
 		if err != nil {
 			return nil, err
 		}
@@ -173,60 +177,74 @@ func (d *BTCPayDriver) VerifyNotify(ctx context.Context, cfg map[string]any, req
 			}, nil
 		}
 		tradeNo = fetchedOrderID
+		if amtStr == "" {
+			amtStr = fetchedAmt
+		}
+		if curStr == "" {
+			curStr = fetchedCur
+		}
 	}
 
 	if tradeNo == "" {
 		return nil, fmt.Errorf("%w: missing orderId in InvoiceSettled event", ErrInvalidNotify)
 	}
+	paidCents, ok := parseMajorAmountToCents(amtStr)
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid btcpay amount %q", ErrInvalidNotify, amtStr)
+	}
 
 	return &NotifyResult{
-		TradeNo:        tradeNo,
-		CallbackNo:     event.InvoiceID,
-		Pending:        false,
-		AckBody:        "success",
-		AckContentType: "text/plain",
+		TradeNo:         tradeNo,
+		CallbackNo:      event.InvoiceID,
+		PaidAmountCents: paidCents,
+		Currency:        curStr,
+		Pending:         false,
+		AckBody:         "success",
+		AckContentType:  "text/plain",
 	}, nil
 }
 
-func (d *BTCPayDriver) fetchInvoiceOrderID(ctx context.Context, cfg map[string]any, invoiceID string) (string, bool, error) {
+func (d *BTCPayDriver) fetchInvoiceDetails(ctx context.Context, cfg map[string]any, invoiceID string) (string, string, string, bool, error) {
 	baseURL := strings.TrimRight(cfgString(cfg, "btcpay_url"), "/")
 	storeID := cfgString(cfg, "btcpay_storeId", "btcpay_store_id")
 	apiKey := cfgString(cfg, "btcpay_api_key")
 	if baseURL == "" || storeID == "" || apiKey == "" {
-		return "", false, fmt.Errorf("%w: missing btcpay API credentials for invoice lookup", ErrInvalidConfig)
+		return "", "", "", false, fmt.Errorf("%w: missing btcpay API credentials for invoice lookup", ErrInvalidConfig)
 	}
 
 	endpoint := fmt.Sprintf("%s/api/v1/stores/%s/invoices/%s", baseURL, storeID, invoiceID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", false, err
+		return "", "", "", false, err
 	}
 	req.Header.Set("Authorization", "token "+apiKey)
 
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return "", false, fmt.Errorf("btcpay fetch invoice failed: %w", err)
+		return "", "", "", false, fmt.Errorf("btcpay fetch invoice failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", false, err
+		return "", "", "", false, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", false, fmt.Errorf("btcpay fetch invoice status %d", resp.StatusCode)
+		return "", "", "", false, fmt.Errorf("btcpay fetch invoice status %d", resp.StatusCode)
 	}
 
 	var inv struct {
 		Status   string `json:"status"`
+		Amount   string `json:"amount"`
+		Currency string `json:"currency"`
 		Metadata struct {
 			OrderID string `json:"orderId"`
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(body, &inv); err != nil {
-		return "", false, err
+		return "", "", "", false, err
 	}
-	return strings.TrimSpace(inv.Metadata.OrderID), strings.EqualFold(inv.Status, "Settled"), nil
+	return strings.TrimSpace(inv.Metadata.OrderID), strings.TrimSpace(inv.Amount), strings.ToUpper(strings.TrimSpace(inv.Currency)), strings.EqualFold(inv.Status, "Settled"), nil
 }
 
 // SignHMACSHA256Hex returns the lowercase hex HMAC-SHA256 digest of payload under secret.

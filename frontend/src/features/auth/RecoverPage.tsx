@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { KeyRound, Lock, Mail } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Lock, Mail } from 'lucide-react';
 import { toast } from 'sonner';
 import { useT } from '@/i18n';
 import { useSessionStore } from '@/stores/session';
@@ -19,6 +19,7 @@ export function RecoverPage() {
   const [otpCode, setOtpCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [otpCooldown, setOtpCooldown] = useState(0);
   const [sendingOtp, setSendingOtp] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
@@ -36,6 +37,8 @@ export function RecoverPage() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [otpCooldown]);
+
+  const passwordMismatch = Boolean(confirmPassword && newPassword !== confirmPassword);
 
   const handleSendOtp = async () => {
     const trimmed = email.trim();
@@ -144,20 +147,32 @@ export function RecoverPage() {
         </div>
 
         <Input
-          type="password"
+          type={showPassword ? 'text' : 'password'}
           label={t('auth.newPassword')}
           placeholder={t('auth.passwordPlaceholder')}
+          hint={t('profile.passwordHint')}
           value={newPassword}
           onChange={(e) => setNewPassword(e.target.value)}
           leftAddon={<Lock className="h-4 w-4" />}
+          rightAddon={
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              className="rounded p-1 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)] cursor-pointer"
+              aria-label={t('auth.togglePassword')}
+            >
+              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          }
           autoComplete="new-password"
           required
         />
 
         <Input
-          type="password"
+          type={showPassword ? 'text' : 'password'}
           label={t('auth.confirmPassword')}
           placeholder={t('auth.passwordPlaceholder')}
+          error={passwordMismatch ? t('auth.passwordMismatch') : undefined}
           value={confirmPassword}
           onChange={(e) => setConfirmPassword(e.target.value)}
           leftAddon={<Lock className="h-4 w-4" />}

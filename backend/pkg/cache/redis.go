@@ -63,6 +63,11 @@ func (r *RedisStore) ks(keys []string) []string {
 	return out
 }
 
+var (
+	redisLuaGetDel        = redis.NewScript(`local v = redis.call("GET", KEYS[1]); if v ~= false then redis.call("DEL", KEYS[1]); end; return v`)
+	redisLuaCompareAndDel = redis.NewScript(`local v = redis.call("GET", KEYS[1]); if v == ARGV[1] then redis.call("DEL", KEYS[1]); return 1; end; return 0`)
+)
+
 func (r *RedisStore) Get(ctx context.Context, key string) (string, bool, error) {
 	val, err := r.client.Get(ctx, r.k(key)).Result()
 	if errors.Is(err, redis.Nil) {
@@ -72,6 +77,44 @@ func (r *RedisStore) Get(ctx context.Context, key string) (string, bool, error) 
 		return "", false, err
 	}
 	return val, true, nil
+}
+
+// GetDel atomically fetches and removes key using Redis GETDEL (with atomic Lua fallback for Redis < 6.2).
+func (r *RedisStore) GetDel(ctx context.Context, key string) (string, bool, error) {
+	fk := r.k(key)
+	val, err := r.client.GetDel(ctx, fk).Result()
+	if err == nil {
+		return val, true, nil
+	}
+	if errors.Is(err, redis.Nil) {
+		return "", false, nil
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "unknown command") {
+		res, luaErr := redisLuaGetDel.Run(ctx, r.client, []string{fk}).Result()
+		if errors.Is(luaErr, redis.Nil) || res == nil {
+			return "", false, nil
+		}
+		if luaErr != nil {
+			return "", false, luaErr
+		}
+		if s, ok := res.(string); ok {
+			return s, true, nil
+		}
+		return "", false, nil
+	}
+	return "", false, err
+}
+
+// CompareAndDel atomically verifies a string key equals expected and deletes it in one Redis Lua transaction.
+func (r *RedisStore) CompareAndDel(ctx context.Context, key, expected string) (bool, error) {
+	res, err := redisLuaCompareAndDel.Run(ctx, r.client, []string{r.k(key)}, expected).Int64()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return false, nil
+		}
+		return false, err
+	}
+	return res == 1, nil
 }
 
 func (r *RedisStore) Set(ctx context.Context, key string, value string, ttl time.Duration) error {

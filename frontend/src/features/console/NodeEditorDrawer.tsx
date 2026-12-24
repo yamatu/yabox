@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { ChevronDown, KeyRound, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { AlertCircle, ChevronDown, Info, KeyRound, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { generateEchKey, generateRealityKey } from '@/api/console';
 import {
@@ -41,9 +41,37 @@ import {
 } from './shared';
 import {
   getCertModeLabel,
+  getProtocolHint,
   getRouteActionBadgeLabel,
   useInfraT,
 } from './consoleI18nInfra';
+
+interface NodeValidationErrors {
+  name?: string;
+  host?: string;
+  port?: string;
+  serverPort?: string;
+  groupIds?: string;
+  networkSettings?: string;
+  customOutbounds?: string;
+  customRoutes?: string;
+}
+
+function isValidClientPortSpec(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (/^\d+$/.test(trimmed)) {
+    const p = Number(trimmed);
+    return p >= 1 && p <= 65535;
+  }
+  const rangeMatch = trimmed.match(/^(\d+)\s*-\s*(\d+)$/);
+  if (rangeMatch) {
+    const start = Number(rangeMatch[1]);
+    const end = Number(rangeMatch[2]);
+    return start >= 1 && end <= 65535 && start <= end;
+  }
+  return false;
+}
 
 const SS_CIPHERS = [
   'aes-128-gcm',
@@ -331,6 +359,16 @@ export function NodeEditorDrawer({
   });
   const [customOutboundsText, setCustomOutboundsText] = useState('[]');
   const [customRoutesText, setCustomRoutesText] = useState('[]');
+  const [errors, setErrors] = useState<NodeValidationErrors>({});
+
+  const clearError = (field: keyof NodeValidationErrors) => {
+    setErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   const fingerprints = [
     { value: 'chrome', label: 'Chrome' },
@@ -354,6 +392,7 @@ export function NodeEditorDrawer({
   useEffect(() => {
     if (!open) return;
     setDrawerTab('basic');
+    setErrors({});
     if (node) {
       setType(node.type);
       setName(node.name);
@@ -513,22 +552,36 @@ export function NodeEditorDrawer({
   };
 
   const handleSubmit = () => {
-    if (!name.trim() || !host.trim()) {
-      toast.error(t('nodeEditor.err.nameHostRequired'));
-      setDrawerTab('basic');
-      return;
+    const nextErrors: NodeValidationErrors = {};
+    if (!name.trim()) {
+      nextErrors.name = t('nodeEditor.err.nameRequired');
+    }
+    if (!host.trim()) {
+      nextErrors.host = t('nodeEditor.err.hostRequired');
+    }
+    if (!isValidClientPortSpec(port)) {
+      nextErrors.port = t('nodeEditor.err.portInvalid');
+    }
+    const listenPortNum = Number(serverPort);
+    if (!Number.isInteger(listenPortNum) || listenPortNum < 1 || listenPortNum > 65535) {
+      nextErrors.serverPort = t('nodeEditor.err.listenPortInvalid');
+    }
+    if (groups.length > 0 && groupIds.length === 0) {
+      nextErrors.groupIds = t('nodeEditor.err.groupsRequired');
     }
 
     let parsedNetSettings: Record<string, unknown> = {};
     if (type === 'vmess' || type === 'vless' || type === 'trojan') {
       try {
-        parsedNetSettings = networkSettingsText.trim()
-          ? (JSON.parse(networkSettingsText) as Record<string, unknown>)
+        const parsed = networkSettingsText.trim()
+          ? (JSON.parse(networkSettingsText) as unknown)
           : {};
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('must be object');
+        }
+        parsedNetSettings = parsed as Record<string, unknown>;
       } catch {
-        toast.error(t('nodeEditor.err.netSettingsJson'));
-        setDrawerTab('protocol');
-        return;
+        nextErrors.networkSettings = t('nodeEditor.err.netSettingsJson');
       }
     }
 
@@ -540,18 +593,46 @@ export function NodeEditorDrawer({
         : [];
       if (!Array.isArray(parsedOutbounds)) throw new Error('must be array');
     } catch {
-      toast.error(t('nodeEditor.err.outboundsJson'));
-      setDrawerTab('advanced');
-      return;
+      nextErrors.customOutbounds = t('nodeEditor.err.outboundsJson');
     }
     try {
       parsedRoutes = customRoutesText.trim() ? (JSON.parse(customRoutesText) as unknown[]) : [];
       if (!Array.isArray(parsedRoutes)) throw new Error('must be array');
     } catch {
-      toast.error(t('nodeEditor.err.routesJson'));
-      setDrawerTab('advanced');
+      nextErrors.customRoutes = t('nodeEditor.err.routesJson');
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors);
+      const hasBasicErr = Boolean(
+        nextErrors.name ||
+          nextErrors.host ||
+          nextErrors.port ||
+          nextErrors.serverPort ||
+          nextErrors.groupIds,
+      );
+      if (hasBasicErr) {
+        setDrawerTab('basic');
+      } else if (nextErrors.networkSettings) {
+        setDrawerTab('protocol');
+      } else {
+        setDrawerTab('advanced');
+      }
+      toast.error(
+        nextErrors.name ||
+          nextErrors.host ||
+          nextErrors.port ||
+          nextErrors.serverPort ||
+          nextErrors.groupIds ||
+          nextErrors.networkSettings ||
+          nextErrors.customOutbounds ||
+          nextErrors.customRoutes ||
+          t('nodeEditor.err.nameHostRequired'),
+      );
       return;
     }
+
+    setErrors({});
 
     const finalPs: Record<string, unknown> = { ...ps };
     if (type === 'vmess' || type === 'vless' || type === 'trojan') {
@@ -708,7 +789,7 @@ export function NodeEditorDrawer({
           <>
             <Button
               size="sm"
-              variant="outline"
+              variant="primary"
               loading={realityKeyMut.isPending}
               onClick={() => realityKeyMut.mutate()}
               leftIcon={<KeyRound className="h-3.5 w-3.5" />}
@@ -717,7 +798,7 @@ export function NodeEditorDrawer({
             </Button>
             <Button
               size="sm"
-              variant="ghost"
+              variant="outline"
               onClick={() => updateReality({ short_id: generateRandomHex(4) })}
               leftIcon={<Sparkles className="h-3.5 w-3.5" />}
             >
@@ -726,6 +807,10 @@ export function NodeEditorDrawer({
           </>
         }
       >
+        <div className="flex items-start gap-2 rounded-lg border border-[var(--accent-primary)]/20 bg-[var(--accent-soft)]/50 px-3 py-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+          <span>{t('nodeEditor.reality.guide')}</span>
+        </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Input
             label={t('nodeEditor.reality.destSni')}
@@ -813,12 +898,26 @@ export function NodeEditorDrawer({
           label={t('nodeEditor.transport.settingsJson')}
           rows={6}
           value={networkSettingsText}
-          onChange={(e) => setNetworkSettingsText(e.target.value)}
+          error={errors.networkSettings}
+          onChange={(e) => {
+            setNetworkSettingsText(e.target.value);
+            clearError('networkSettings');
+          }}
           className="font-mono text-xs"
         />
       </CollapsibleCard>
     );
   };
+
+  const basicErrorCount = [
+    errors.name,
+    errors.host,
+    errors.port,
+    errors.serverPort,
+    errors.groupIds,
+  ].filter(Boolean).length;
+  const protocolErrorCount = errors.networkSettings ? 1 : 0;
+  const advancedErrorCount = [errors.customOutbounds, errors.customRoutes].filter(Boolean).length;
 
   return (
     <Drawer
@@ -831,6 +930,14 @@ export function NodeEditorDrawer({
           : t('nodeEditor.createTitle')
       }
       description={t('nodeEditor.description')}
+      headerExtra={
+        <span
+          className="inline-flex items-center rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-white"
+          style={{ backgroundColor: getProtocolColor(type) }}
+        >
+          {type}
+        </span>
+      }
       footer={
         <>
           <Button variant="outline" onClick={onClose}>
@@ -847,18 +954,25 @@ export function NodeEditorDrawer({
           value={drawerTab}
           onChange={setDrawerTab}
           items={[
-            { key: 'basic', label: t('nodeEditor.tab.basic') },
+            {
+              key: 'basic',
+              label: t('nodeEditor.tab.basic'),
+              badge: basicErrorCount > 0 ? `!${basicErrorCount}` : undefined,
+            },
             {
               key: 'protocol',
               label: t('nodeEditor.tab.protocol', { proto: type.toUpperCase() }),
+              badge: protocolErrorCount > 0 ? `!${protocolErrorCount}` : undefined,
             },
             {
               key: 'advanced',
               label: t('nodeEditor.tab.advanced'),
               badge:
-                certConfig.cert_mode !== 'none' || multiplex.enabled
-                  ? t('common.active')
-                  : undefined,
+                advancedErrorCount > 0
+                  ? `!${advancedErrorCount}`
+                  : certConfig.cert_mode !== 'none' || multiplex.enabled
+                    ? t('common.active')
+                    : undefined,
             },
           ]}
         />
@@ -866,8 +980,8 @@ export function NodeEditorDrawer({
         {/* TAB 1: Basic */}
         {drawerTab === 'basic' ? (
           <div className="space-y-5">
-            <div>
-              <div className="mb-2 text-sm font-medium text-[var(--ink-primary)]">
+            <div className="space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/35 p-4">
+              <div className="text-sm font-medium text-[var(--ink-primary)]">
                 {t('nodeEditor.protocolType')}
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -879,18 +993,30 @@ export function NodeEditorDrawer({
                       key={proto}
                       type="button"
                       onClick={() => handleTypeChange(proto)}
-                      className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold uppercase transition-all cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold uppercase transition-all cursor-pointer ${
                         selected
-                          ? 'border-transparent text-white shadow-xs'
-                          : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--accent-primary)]/40 hover:text-[var(--ink-primary)]'
+                          ? 'border-transparent text-white shadow-sm ring-2 ring-[var(--accent-primary)]/20'
+                          : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
                       }`}
                       style={selected ? { backgroundColor: color } : undefined}
                     >
-                      {proto}
+                      {!selected ? (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: color }}
+                        />
+                      ) : null}
+                      <span>{proto}</span>
                     </button>
                   );
                 })}
               </div>
+              {getProtocolHint(t, type) ? (
+                <div className="flex items-start gap-1.5 pt-0.5 text-xs text-[var(--ink-muted)]">
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+                  <span>{getProtocolHint(t, type)}</span>
+                </div>
+              ) : null}
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -898,7 +1024,11 @@ export function NodeEditorDrawer({
                 label={t('nodeEditor.name')}
                 required
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                error={errors.name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  clearError('name');
+                }}
                 placeholder={t('nodeEditor.namePlaceholder')}
               />
               <Input
@@ -911,22 +1041,37 @@ export function NodeEditorDrawer({
                 label={t('nodeEditor.host')}
                 required
                 value={host}
-                onChange={(e) => setHost(e.target.value)}
+                error={errors.host}
+                hint={t('nodeEditor.hostHint')}
+                onChange={(e) => {
+                  setHost(e.target.value);
+                  clearError('host');
+                }}
                 placeholder={t('nodeEditor.hostPlaceholder')}
               />
               <div className="grid grid-cols-2 gap-2">
                 <Input
                   label={t('nodeEditor.clientPort')}
+                  required
                   value={port}
-                  onChange={(e) => setPort(e.target.value)}
+                  error={errors.port}
+                  hint={t('nodeEditor.clientPortHint')}
+                  onChange={(e) => {
+                    setPort(e.target.value);
+                    clearError('port');
+                  }}
                   placeholder={t('nodeEditor.clientPortPlaceholder')}
+                  className="pr-16"
                   rightAddon={
                     <button
                       type="button"
                       onClick={() => {
-                        if (/^\d+$/.test(port.trim())) setServerPort(port.trim());
+                        if (/^\d+$/.test(port.trim())) {
+                          setServerPort(port.trim());
+                          clearError('serverPort');
+                        }
                       }}
-                      className="text-[10px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                      className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
                       title={t('nodeEditor.syncPortTitle')}
                     >
                       {t('nodeEditor.syncPort')}
@@ -935,9 +1080,17 @@ export function NodeEditorDrawer({
                 />
                 <Input
                   label={t('nodeEditor.listenPort')}
+                  required
                   type="number"
+                  min={1}
+                  max={65535}
                   value={serverPort}
-                  onChange={(e) => setServerPort(e.target.value)}
+                  error={errors.serverPort}
+                  hint={t('nodeEditor.listenPortHint')}
+                  onChange={(e) => {
+                    setServerPort(e.target.value);
+                    clearError('serverPort');
+                  }}
                 />
               </div>
               <Input
@@ -960,6 +1113,7 @@ export function NodeEditorDrawer({
               <Select
                 label={t('nodeEditor.hostMachine')}
                 value={machineId}
+                hint={t('nodeEditor.hostMachineHint')}
                 onChange={(e) => setMachineId(e.target.value)}
                 options={[
                   { value: '', label: t('nodeEditor.standaloneOption') },
@@ -972,6 +1126,7 @@ export function NodeEditorDrawer({
               <Select
                 label={t('nodeEditor.parentNode')}
                 value={parentId}
+                hint={t('nodeEditor.parentNodeHint')}
                 onChange={(e) => setParentId(e.target.value)}
                 options={[
                   { value: '', label: t('nodeEditor.parentNone') },
@@ -1000,9 +1155,21 @@ export function NodeEditorDrawer({
             />
 
             {/* Permission Groups Multi-Select */}
-            <div className="space-y-2">
-              <div className="text-sm font-medium text-[var(--ink-primary)]">
-                {t('nodeEditor.groups')}
+            <div
+              className={`space-y-2 rounded-xl border p-3.5 transition-colors ${
+                errors.groupIds
+                  ? 'border-[var(--status-err)] bg-rose-500/5'
+                  : 'border-[var(--border-default)] bg-[var(--surface-subtle)]/25'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-medium text-[var(--ink-primary)]">
+                  {t('nodeEditor.groups')}
+                  <span className="ml-0.5 text-[var(--status-err)]">*</span>
+                </div>
+                <span className="text-xs text-[var(--ink-muted)]">
+                  {t('nodeEditor.groupsHint')}
+                </span>
               </div>
               {groups.length === 0 ? (
                 <p className="text-xs text-[var(--ink-muted)]">{t('nodeEditor.groupsEmpty')}</p>
@@ -1014,11 +1181,14 @@ export function NodeEditorDrawer({
                       <button
                         key={g.id}
                         type="button"
-                        onClick={() => toggleIdInList(groupIds, g.id, setGroupIds)}
+                        onClick={() => {
+                          toggleIdInList(groupIds, g.id, setGroupIds);
+                          clearError('groupIds');
+                        }}
                         className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                           active
                             ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                            : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                            : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
                         }`}
                       >
                         #{g.id} {g.name}
@@ -1027,12 +1197,23 @@ export function NodeEditorDrawer({
                   })}
                 </div>
               )}
+              {errors.groupIds ? (
+                <p className="flex items-center gap-1.5 text-xs font-medium text-[var(--status-err)]">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{errors.groupIds}</span>
+                </p>
+              ) : null}
             </div>
 
             {/* Route Rules Multi-Select */}
             <div className="space-y-2">
-              <div className="text-sm font-medium text-[var(--ink-primary)]">
-                {t('nodeEditor.routes')}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-medium text-[var(--ink-primary)]">
+                  {t('nodeEditor.routes')}
+                </div>
+                <span className="text-xs text-[var(--ink-muted)]">
+                  {t('nodeEditor.routesHint')}
+                </span>
               </div>
               <div className="flex flex-wrap gap-2">
                 {routes.length === 0 ? (
@@ -1881,17 +2062,25 @@ export function NodeEditorDrawer({
               <Textarea
                 label={t('nodeEditor.customOutbounds')}
                 hint={t('nodeEditor.customJsonHint')}
+                error={errors.customOutbounds}
                 rows={5}
                 value={customOutboundsText}
-                onChange={(e) => setCustomOutboundsText(e.target.value)}
+                onChange={(e) => {
+                  setCustomOutboundsText(e.target.value);
+                  clearError('customOutbounds');
+                }}
                 className="font-mono text-xs"
               />
               <Textarea
                 label={t('nodeEditor.customRoutes')}
                 hint={t('nodeEditor.customJsonHint')}
+                error={errors.customRoutes}
                 rows={5}
                 value={customRoutesText}
-                onChange={(e) => setCustomRoutesText(e.target.value)}
+                onChange={(e) => {
+                  setCustomRoutesText(e.target.value);
+                  clearError('customRoutes');
+                }}
                 className="font-mono text-xs"
               />
             </CollapsibleCard>

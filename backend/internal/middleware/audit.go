@@ -36,8 +36,11 @@ var exactSecretKeys = map[string]struct{}{
 	"recaptcha_key":          {},
 	"recaptcha_v3_secret_key": {},
 	"turnstile_secret_key":   {},
-	"auth_data":              {},
-	"authorization":          {},
+	"auth_data":               {},
+	"authorization":           {},
+	"dsn":                     {},
+	"encrypt_key":             {},
+	"passphrase":              {},
 }
 
 var secretKeySuffixes = []string{
@@ -59,21 +62,32 @@ func AdminAudit(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 
-		// Capture body up to 64KB and restore it so handlers read it unchanged.
+		// Capture body up to 64KB without ever reading unbounded payloads into memory.
+		// Multipart file uploads are skipped to preserve streaming and prevent OOM.
 		var rawBody []byte
-		if c.Request.Body != nil {
-			limited := io.LimitReader(c.Request.Body, maxAuditBodyBytes+1)
-			buf, err := io.ReadAll(limited)
-			if err == nil {
-				if len(buf) > maxAuditBodyBytes {
-					rest, _ := io.ReadAll(c.Request.Body)
-					full := append(buf, rest...)
-					c.Request.Body = io.NopCloser(bytes.NewReader(full))
-					rawBody = buf[:maxAuditBodyBytes]
-				} else {
-					c.Request.Body = io.NopCloser(bytes.NewReader(buf))
-					rawBody = buf
+		isMultipart := strings.Contains(strings.ToLower(c.GetHeader("Content-Type")), "multipart/form-data")
+		if c.Request.Body != nil && !isMultipart {
+			origBody := c.Request.Body
+			buf, err := io.ReadAll(io.LimitReader(origBody, maxAuditBodyBytes+1))
+			if err != nil {
+				// Restore unread/partial stream cleanly (including http.MaxBytesError) for downstream handlers.
+				c.Request.Body = &multiReadCloser{
+					Reader: io.MultiReader(bytes.NewReader(buf), errReader{err: err}),
+					Closer: origBody,
 				}
+			} else if len(buf) > maxAuditBodyBytes {
+				// Stream the remainder lazily instead of buffering the entire upload into RAM.
+				c.Request.Body = &multiReadCloser{
+					Reader: io.MultiReader(bytes.NewReader(buf), origBody),
+					Closer: origBody,
+				}
+				rawBody = buf[:maxAuditBodyBytes]
+			} else {
+				c.Request.Body = &multiReadCloser{
+					Reader: bytes.NewReader(buf),
+					Closer: origBody,
+				}
+				rawBody = buf
 			}
 		}
 
@@ -85,6 +99,9 @@ func AdminAudit(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		redacted := RedactJSON(rawBody)
+		if isMultipart {
+			redacted = "[MULTIPART_UPLOAD]"
+		}
 		var reqDataPtr *string
 		if redacted != "" {
 			reqDataPtr = &redacted
@@ -226,4 +243,17 @@ func deriveAuditAction(method, fullPath, rawPath string) string {
 		return action
 	}
 	return strings.ToLower(method)
+}
+
+type multiReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+type errReader struct {
+	err error
+}
+
+func (e errReader) Read([]byte) (int, error) {
+	return 0, e.err
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Gift, KeyRound, Lock, Mail, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, Gift, KeyRound, Lock, Mail, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import { useT } from '@/i18n';
 import { useSessionStore } from '@/stores/session';
@@ -9,6 +9,7 @@ import { ApiError } from '@/api/client';
 import { Button, Input, Select } from '@/components/ui';
 import { AuthShell } from './AuthShell';
 import { CaptchaWidget } from './CaptchaWidget';
+import { sanitizeSafeUrl } from './redirect';
 
 export function RegisterPage() {
   const { t } = useT();
@@ -25,6 +26,7 @@ export function RegisterPage() {
     [bootstrap?.auth?.email_domains],
   );
   const hasDomainWhitelist = emailDomains.length > 0;
+  const safeTosUrl = sanitizeSafeUrl(bootstrap?.brand?.tos_url);
 
   const [emailInput, setEmailInput] = useState('');
   const [selectedDomain, setSelectedDomain] = useState('');
@@ -33,6 +35,7 @@ export function RegisterPage() {
   const [sendingOtp, setSendingOtp] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [inviteCode, setInviteCode] = useState(refCodeFromUrl);
   const [agreedTos, setAgreedTos] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
@@ -71,6 +74,8 @@ export function RegisterPage() {
     return local ? `${local}@${selectedDomain || emailDomains[0]}` : '';
   }, [emailInput, hasDomainWhitelist, selectedDomain, emailDomains]);
 
+  const passwordMismatch = Boolean(confirmPassword && password !== confirmPassword);
+
   const handleSendOtp = async () => {
     if (!resolvedEmail || !resolvedEmail.includes('@')) {
       toast.error(t('auth.emailPlaceholder'));
@@ -107,7 +112,7 @@ export function RegisterPage() {
       toast.error(t('auth.passwordMismatch'));
       return;
     }
-    if (bootstrap?.brand?.tos_url && !agreedTos) {
+    if (safeTosUrl && !agreedTos) {
       toast.error(t('auth.tosRequired'));
       return;
     }
@@ -234,20 +239,32 @@ export function RegisterPage() {
           ) : null}
 
           <Input
-            type="password"
+            type={showPassword ? 'text' : 'password'}
             label={t('auth.password')}
             placeholder={t('auth.passwordPlaceholder')}
+            hint={t('profile.passwordHint')}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             leftAddon={<Lock className="h-4 w-4" />}
+            rightAddon={
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                className="rounded p-1 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)] cursor-pointer"
+                aria-label={t('auth.togglePassword')}
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            }
             autoComplete="new-password"
             required
           />
 
           <Input
-            type="password"
+            type={showPassword ? 'text' : 'password'}
             label={t('auth.confirmPassword')}
             placeholder={t('auth.passwordPlaceholder')}
+            error={passwordMismatch ? t('auth.passwordMismatch') : undefined}
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             leftAddon={<Lock className="h-4 w-4" />}
@@ -275,7 +292,7 @@ export function RegisterPage() {
             onToken={handleCaptchaToken}
           />
 
-          {bootstrap?.brand?.tos_url ? (
+          {safeTosUrl ? (
             <label className="flex items-start gap-2.5 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -286,7 +303,7 @@ export function RegisterPage() {
               <span>
                 {t('auth.agreeTosPrefix')}{' '}
                 <a
-                  href={bootstrap.brand.tos_url}
+                  href={safeTosUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="font-medium text-[var(--ink-primary)] underline underline-offset-4 hover:text-[var(--accent-primary)]"

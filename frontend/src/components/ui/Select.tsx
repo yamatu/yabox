@@ -51,8 +51,8 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
           ref={ref}
           id={selectId}
           className={cn(
-            'h-10 w-full appearance-none rounded-lg border bg-[var(--surface-card)] pl-3 pr-9 text-sm text-[var(--ink-primary)] transition-colors focus:border-[var(--ink-primary)]/45 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/15 disabled:cursor-not-allowed disabled:bg-[var(--surface-subtle)]/50 disabled:opacity-60',
-            error ? 'border-[var(--status-err)]' : 'border-[var(--border-default)]',
+            'h-10 w-full appearance-none rounded-lg border bg-[var(--surface-card)] pl-3 pr-9 text-sm text-[var(--ink-primary)] transition-all duration-150 hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/20 disabled:cursor-not-allowed disabled:bg-[var(--surface-subtle)]/60 disabled:opacity-60 cursor-pointer [&_option]:bg-[var(--surface-card)] [&_option]:text-[var(--ink-primary)]',
+            error ? 'border-[var(--status-err)] focus:border-[var(--status-err)] focus:ring-[var(--status-err)]/20' : 'border-[var(--border-default)]',
             className,
           )}
           {...props}

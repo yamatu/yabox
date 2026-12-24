@@ -21,6 +21,8 @@ type Subscription interface {
 // identically by MemoryStore (standalone) and RedisStore (clustered/HA).
 type Store interface {
 	Get(ctx context.Context, key string) (string, bool, error)
+	GetDel(ctx context.Context, key string) (string, bool, error)
+	CompareAndDel(ctx context.Context, key, expected string) (bool, error)
 	Set(ctx context.Context, key string, value string, ttl time.Duration) error
 	SetNX(ctx context.Context, key string, value string, ttl time.Duration) (bool, error)
 	Del(ctx context.Context, keys ...string) error

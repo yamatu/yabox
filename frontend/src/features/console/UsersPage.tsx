@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   Activity,
   Ban,
   BarChart2,
+  Check,
   Copy,
   Download,
   Edit3,
@@ -13,13 +15,18 @@ import {
   Eye,
   Filter,
   History,
+  Image as ImageIcon,
   KeyRound,
   LogIn,
   Mail,
   MoreHorizontal,
   Plus,
+  QrCode,
   Receipt,
+  RefreshCw,
   RotateCcw,
+  Search,
+  Smartphone,
   Trash2,
   UserPlus,
   Users as UsersIcon,
@@ -30,6 +37,7 @@ import {
   assignOrder,
   batchBanUsers,
   broadcastUsersMail,
+  createConsoleUser,
   deleteConsoleUser,
   exportUsersCsv,
   generateConsoleUsers,
@@ -44,7 +52,9 @@ import {
   rotateUserSecret,
   updateConsoleUser,
 } from '@/api/console';
+import { cn } from '@/lib/cn';
 import { runtime } from '@/lib/runtime';
+import { useSessionStore } from '@/stores/session';
 import {
   Badge,
   Button,
@@ -74,7 +84,12 @@ import {
   type FilterRule,
   type PeriodKey,
 } from '@/types/common';
-import type { ConsoleUserDTO, TrafficResetLogDTO, UserTrafficStatDTO } from '@/types/console';
+import type {
+  ConsoleGeneratedUserDTO,
+  ConsoleUserDTO,
+  TrafficResetLogDTO,
+  UserTrafficStatDTO,
+} from '@/types/console';
 import {
   ConsolePageHeader,
   centsToMajorInput,
@@ -86,6 +101,18 @@ import {
   useCurrencySymbol,
 } from './shared';
 import { useOpsT, type OpsTranslationKey } from './consoleI18nOps';
+
+const BYTES_PER_GB = 1024 ** 3;
+const UNLIMITED_QUOTA_BYTES = 100 * 1024 ** 4; // >= 100 TB treated cleanly as unlimited display
+const MAX_EDITABLE_GB = 8_000_000; // ~7.6 PB, strictly within JS MAX_SAFE_INTEGER when converted to bytes
+
+const QR_PROTOCOL_PILLS = [
+  { key: 'vless', label: 'VLESS' },
+  { key: 'shadowsocks', label: 'SS' },
+  { key: 'hysteria2', label: 'Hysteria2' },
+  { key: 'trojan', label: 'Trojan' },
+  { key: 'anytls', label: 'AnyTLS' },
+] as const;
 
 const FILTER_FIELD_KEYS: Array<{ value: string; key: OpsTranslationKey }> = [
   { value: 'email', key: 'users.field.email' },
@@ -118,6 +145,8 @@ const FILTER_OP_KEYS: Array<{ value: FilterOperator; key: OpsTranslationKey }> =
   { value: 'notnull', key: 'users.op.notnull' },
 ];
 
+type QuickStatusFilter = 'all' | 'active' | 'banned' | 'admins';
+
 function resolveHandoffUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return trimmed;
@@ -134,12 +163,332 @@ function resolveHandoffUrl(rawUrl: string): string {
   return trimmed;
 }
 
+function appendProtocolTypesParam(baseUrl: string, protocols: string[]): string {
+  const trimmed = baseUrl.trim();
+  if (!trimmed || protocols.length === 0) return trimmed;
+  const typesValue = protocols.join(',');
+  try {
+    const parsed = new URL(trimmed);
+    parsed.searchParams.set('types', typesValue);
+    return parsed.toString();
+  } catch {
+    const cleaned = trimmed.replace(/([?&])types=[^&]*/i, '').replace(/[?&]$/, '');
+    const sep = cleaned.includes('?') ? '&' : '?';
+    return `${cleaned}${sep}types=${encodeURIComponent(typesValue)}`;
+  }
+}
+
+function toBase64UrlUtf8(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function sanitizeFilenamePart(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'subscription';
+}
+
+function extendLocalDateTime(currentInput: string, days: number): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const currentSec = fromLocalDateTimeInput(currentInput);
+  const baseSec = currentSec && currentSec > nowSec ? currentSec : nowSec;
+  return toLocalDateTimeInput(baseSec + days * 86400);
+}
+
+interface UserSubscriptionQrPanelProps {
+  user: Pick<ConsoleUserDTO, 'id' | 'email' | 'subscribe_url' | 'token' | 'plan_name' | 'banned'>;
+  variant: 'modal' | 'drawer' | 'compact';
+  onRotateRequest?: () => void;
+  rotating?: boolean;
+}
+
+function UserSubscriptionQrPanel({
+  user,
+  variant,
+  onRotateRequest,
+  rotating = false,
+}: UserSubscriptionQrPanelProps) {
+  const { t } = useOpsT();
+  const bootstrap = useSessionStore((s) => s.bootstrap);
+  const brandName = bootstrap?.brand?.name || 'Subscription';
+
+  const [selectedProtos, setSelectedProtos] = useState<string[]>([]);
+  const [copiedKey, setCopiedKey] = useState<'url' | 'clash' | 'shadowrocket' | null>(null);
+  const svgContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setSelectedProtos([]);
+    setCopiedKey(null);
+  }, [user.id]);
+
+  const baseSubUrl = useMemo(() => {
+    if (user.subscribe_url && user.subscribe_url.trim()) {
+      return user.subscribe_url.trim();
+    }
+    return '';
+  }, [user.subscribe_url]);
+
+  const effectiveUrl = useMemo(
+    () => appendProtocolTypesParam(baseSubUrl, selectedProtos),
+    [baseSubUrl, selectedProtos],
+  );
+
+  const toggleProto = (proto: string) => {
+    setSelectedProtos((prev) =>
+      prev.includes(proto) ? prev.filter((p) => p !== proto) : [...prev, proto],
+    );
+  };
+
+  const handleCopy = async (kind: 'url' | 'clash' | 'shadowrocket') => {
+    if (!effectiveUrl) return;
+    let payload = effectiveUrl;
+    let msg = t('users.subUrlCopied');
+    if (kind === 'clash') {
+      payload = `clash://install-config?url=${encodeURIComponent(effectiveUrl)}&name=${encodeURIComponent(brandName)}`;
+      msg = t('users.qrClashCopied');
+    } else if (kind === 'shadowrocket') {
+      payload = `shadowrocket://add/sub://${toBase64UrlUtf8(effectiveUrl)}?remark=${encodeURIComponent(brandName)}`;
+      msg = t('users.qrShadowrocketCopied');
+    }
+    if (await copyToClipboard(payload)) {
+      setCopiedKey(kind);
+      toast.success(msg);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === kind ? null : prev));
+      }, 1800);
+    }
+  };
+
+  const buildStandaloneSvg = (): string | null => {
+    const svgEl = svgContainerRef.current?.querySelector('svg');
+    if (!svgEl) return null;
+    const cloned = svgEl.cloneNode(true) as SVGSVGElement;
+    const width = Number(cloned.getAttribute('width')) || 200;
+    const height = Number(cloned.getAttribute('height')) || 200;
+    const pad = 16;
+    const totalW = width + pad * 2;
+    const totalH = height + pad * 2;
+    const inner = new XMLSerializer().serializeToString(cloned);
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}"><rect width="100%" height="100%" fill="#ffffff"/><g transform="translate(${pad},${pad})">${inner}</g></svg>`;
+  };
+
+  const handleDownloadSvg = () => {
+    const svgContent = buildStandaloneSvg();
+    if (!svgContent) return;
+    const filename = `sub-${sanitizeFilenamePart(user.email)}.svg`;
+    downloadTextFile(filename, svgContent, 'image/svg+xml;charset=utf-8');
+    toast.success(t('users.qrDownloaded'));
+  };
+
+  const handleDownloadPng = () => {
+    const svgEl = svgContainerRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const serialized = new XMLSerializer().serializeToString(svgEl);
+    const svgBlob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvasSize = 512;
+        const margin = 36;
+        const canvas = document.createElement('canvas');
+        canvas.width = canvasSize;
+        canvas.height = canvasSize;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvasSize, canvasSize);
+        ctx.drawImage(img, margin, margin, canvasSize - margin * 2, canvasSize - margin * 2);
+        canvas.toBlob((pngBlob) => {
+          if (!pngBlob) return;
+          const dlUrl = URL.createObjectURL(pngBlob);
+          const a = document.createElement('a');
+          a.href = dlUrl;
+          a.download = `sub-${sanitizeFilenamePart(user.email)}.png`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(dlUrl);
+          toast.success(t('users.qrDownloaded'));
+        }, 'image/png');
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(blobUrl);
+    };
+    img.src = blobUrl;
+  };
+
+  if (!baseSubUrl) {
+    return (
+      <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--surface-subtle)]/35 p-4 text-center text-xs text-[var(--ink-muted)]">
+        {t('users.qrUnavailable')}
+      </div>
+    );
+  }
+
+  const isModal = variant === 'modal';
+  const qrSize = isModal ? 196 : variant === 'drawer' ? 148 : 132;
+
+  return (
+    <div
+      className={cn(
+        isModal
+          ? 'flex flex-col items-center gap-4'
+          : 'flex flex-col gap-4 sm:flex-row sm:items-start',
+      )}
+    >
+      {/* Pure white bordered QR card so cameras scan effortlessly in both light & dark modes */}
+      <div className={cn('flex flex-col items-center gap-2', isModal ? '' : 'shrink-0')}>
+        <div
+          ref={svgContainerRef}
+          className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
+        >
+          <QRCodeSVG
+            value={effectiveUrl}
+            size={qrSize}
+            level="M"
+            bgColor="#ffffff"
+            fgColor="#0f172a"
+            includeMargin={false}
+          />
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleDownloadPng}
+            leftIcon={<ImageIcon className="h-3 w-3" />}
+            className="h-7 px-2 text-[11px]"
+          >
+            {t('users.qrDownloadPng')}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={handleDownloadSvg}
+            leftIcon={<Download className="h-3 w-3" />}
+            className="h-7 px-2 text-[11px]"
+          >
+            {t('users.qrDownloadSvg')}
+          </Button>
+        </div>
+      </div>
+
+      {/* Right / Bottom controls: protocol pills + URL + actions */}
+      <div className="min-w-0 flex-1 space-y-3 w-full">
+        {/* Protocol Filter Pills */}
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+            {t('users.qrProtoFilter')}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedProtos([])}
+              className={cn(
+                'rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                selectedProtos.length === 0
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                  : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]',
+              )}
+            >
+              {t('users.qrProtoAll')}
+            </button>
+            {QR_PROTOCOL_PILLS.map((pill) => {
+              const active = selectedProtos.includes(pill.key);
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={() => toggleProto(pill.key)}
+                  className={cn(
+                    'rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                    active
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                      : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]',
+                  )}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Full Subscription URL */}
+        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-3 py-2 font-mono text-[11px] leading-relaxed break-all text-[var(--ink-secondary)] select-all">
+          {effectiveUrl}
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="sm"
+            onClick={() => void handleCopy('url')}
+            leftIcon={
+              copiedKey === 'url' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />
+            }
+          >
+            {copiedKey === 'url' ? t('users.qrCopied') : t('users.qrCopyLink')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void handleCopy('shadowrocket')}
+            leftIcon={
+              copiedKey === 'shadowrocket' ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Smartphone className="h-3.5 w-3.5" />
+              )
+            }
+          >
+            {t('users.qrCopyShadowrocket')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void handleCopy('clash')}
+            leftIcon={
+              copiedKey === 'clash' ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )
+            }
+          >
+            {t('users.qrCopyClash')}
+          </Button>
+          {onRotateRequest ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={rotating}
+              onClick={onRotateRequest}
+              leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+              className="text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-400"
+            >
+              {t('users.qrRotateBtn')}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export interface UsersPageProps {
   defaultTab?: 'users' | 'resets';
 }
 
 export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
-  const { t, isZh, dateLocale, periodLabel } = useOpsT();
+  const { t, dateLocale, periodLabel } = useOpsT();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currency = useCurrencySymbol();
@@ -151,10 +500,13 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     setTab(defaultTab);
   }, [defaultTab]);
 
-  // Users query state
+  // Users query state + 300ms debounced quick search
+  const initialEmailQuery = searchParams.get('email') ?? '';
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePersistedPageSize('console.pageSize.users', 20);
-  const [search, setSearch] = useState(searchParams.get('email') ?? '');
+  const [searchInput, setSearchInput] = useState(initialEmailQuery);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialEmailQuery);
+  const [quickStatus, setQuickStatus] = useState<QuickStatusFilter>('all');
   const [sortKey, setSortKey] = useState('id');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [filters, setFilters] = useState<FilterRule[]>([]);
@@ -166,6 +518,16 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     bottom?: number;
     right: number;
   } | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch((prev) => {
+        if (prev !== searchInput) setPage(1);
+        return searchInput;
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   // Edit User Drawer state
   const [editingUser, setEditingUser] = useState<ConsoleUserDTO | null>(null);
@@ -188,8 +550,15 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
   const [uAdmin, setUAdmin] = useState(false);
   const [uStaff, setUStaff] = useState(false);
   const [uRemarks, setURemarks] = useState('');
+  const [editErrors, setEditErrors] = useState<Record<string, string>>({});
+  const initialTrafficRef = useRef<{ up: string; down: string; total: string }>({
+    up: '',
+    down: '',
+    total: '',
+  });
 
   // Row Modals
+  const [qrUser, setQrUser] = useState<ConsoleUserDTO | null>(null);
   const [detailUser, setDetailUser] = useState<ConsoleUserDTO | null>(null);
   const [trafficUser, setTrafficUser] = useState<ConsoleUserDTO | null>(null);
   const [trafficPage, setTrafficPage] = useState(1);
@@ -207,22 +576,30 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
   const [assignPlanId, setAssignPlanId] = useState('');
   const [assignPeriod, setAssignPeriod] = useState<PeriodKey>('monthly');
   const [assignAmount, setAssignAmount] = useState('');
+  const [assignError, setAssignError] = useState('');
 
-  // Batch Modals
+  // Single Create & Batch Generate Modal
   const [genOpen, setGenOpen] = useState(false);
+  const [createTab, setCreateTab] = useState<'single' | 'batch'>('single');
+  const [singleEmail, setSingleEmail] = useState('');
+  const [singlePassword, setSinglePassword] = useState('');
+  const [singlePlanId, setSinglePlanId] = useState('');
+  const [singleExpired, setSingleExpired] = useState('');
+  const [singleRemarks, setSingleRemarks] = useState('');
   const [genPrefix, setGenPrefix] = useState('');
   const [genDomain, setGenDomain] = useState('example.com');
   const [genPassword, setGenPassword] = useState('');
   const [genPlanId, setGenPlanId] = useState('');
   const [genExpired, setGenExpired] = useState('');
   const [genCount, setGenCount] = useState('5');
-  const [generatedUsers, setGeneratedUsers] = useState<
-    Array<{ email: string; password: string }> | null
-  >(null);
+  const [genRemarks, setGenRemarks] = useState('');
+  const [createErrors, setCreateErrors] = useState<Record<string, string>>({});
+  const [generatedUsers, setGeneratedUsers] = useState<ConsoleGeneratedUserDTO[] | null>(null);
 
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [broadcastSubject, setBroadcastSubject] = useState('');
   const [broadcastContent, setBroadcastContent] = useState('');
+  const [broadcastErrors, setBroadcastErrors] = useState<Record<string, string>>({});
   const [batchBanOpen, setBatchBanOpen] = useState(false);
   const [resetStatsOpen, setResetStatsOpen] = useState(false);
   const [resetStatsDays, setResetStatsDays] = useState(30);
@@ -308,6 +685,19 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     [filterOpOptions],
   );
 
+  const effectiveFilters = useMemo<FilterRule[]>(() => {
+    const quickRule: FilterRule | null =
+      quickStatus === 'active'
+        ? { field: 'banned', op: 'eq', value: 0, logic: 'and' }
+        : quickStatus === 'banned'
+          ? { field: 'banned', op: 'eq', value: 1, logic: 'and' }
+          : quickStatus === 'admins'
+            ? { field: 'is_admin', op: 'eq', value: 1, logic: 'and' }
+            : null;
+    if (!quickRule) return filters;
+    return [...filters, quickRule];
+  }, [filters, quickStatus]);
+
   const resetSourceLabel = (src: string) => {
     if (src === 'manual') return t('users.sourceManual');
     if (src === 'cron') return t('users.sourceCron');
@@ -332,14 +722,23 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
   const plansQuery = useQuery({ queryKey: ['console', 'plans'], queryFn: getConsolePlans });
 
   const usersQuery = useQuery({
-    queryKey: ['console', 'users', page, pageSize, search, sortKey, sortDir, filters],
+    queryKey: [
+      'console',
+      'users',
+      page,
+      pageSize,
+      debouncedSearch,
+      sortKey,
+      sortDir,
+      effectiveFilters,
+    ],
     queryFn: () =>
       getConsoleUsers({
         page,
         per_page: pageSize,
-        q: search.trim() || undefined,
+        q: debouncedSearch.trim() || undefined,
         sort: `${sortKey}:${sortDir}`,
-        filter: filters.length > 0 ? filters : undefined,
+        filter: effectiveFilters.length > 0 ? effectiveFilters : undefined,
       }),
     placeholderData: keepPreviousData,
     enabled: tab === 'users',
@@ -394,19 +793,35 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     void queryClient.invalidateQueries({ queryKey: ['console', 'users'] });
   };
 
+  const parseGbToBytesSafe = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (trimmed === '') return null;
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num < 0 || num > MAX_EDITABLE_GB) {
+      return null;
+    }
+    return Math.round(num * BYTES_PER_GB);
+  };
+
   const updateUserMut = useMutation({
     mutationFn: () => {
       if (!editingUser) throw new Error('No user');
-      const gbToBytes = (raw: string) => Math.max(0, Math.round(Number(raw) * 1024 * 1024 * 1024));
+      const upDirty = uUpGb.trim() !== initialTrafficRef.current.up;
+      const downDirty = uDownGb.trim() !== initialTrafficRef.current.down;
+      const totalDirty = uTotalGb.trim() !== initialTrafficRef.current.total;
+
       return updateConsoleUser(editingUser.id, {
         email: uEmail.trim(),
         password: uPassword.trim() || undefined,
         inviter_email: uInviter.trim() || null,
         balance: majorInputToCents(uBalance) ?? 0,
         commission_balance: majorInputToCents(uCommBal) ?? 0,
-        u: uUpGb.trim() !== '' ? gbToBytes(uUpGb) : undefined,
-        d: uDownGb.trim() !== '' ? gbToBytes(uDownGb) : undefined,
-        transfer_enable: uTotalGb.trim() !== '' ? gbToBytes(uTotalGb) : undefined,
+        u: upDirty && uUpGb.trim() !== '' ? (parseGbToBytesSafe(uUpGb) ?? undefined) : undefined,
+        d: downDirty && uDownGb.trim() !== '' ? (parseGbToBytesSafe(uDownGb) ?? undefined) : undefined,
+        transfer_enable:
+          totalDirty && uTotalGb.trim() !== ''
+            ? (parseGbToBytesSafe(uTotalGb) ?? undefined)
+            : undefined,
         expired_at: uExpiredAt.trim() ? fromLocalDateTimeInput(uExpiredAt) : null,
         plan_id: uPlanId ? Number(uPlanId) : null,
         banned: uBanned,
@@ -420,13 +835,40 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
         remarks: uRemarks.trim() || null,
       });
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
       toast.success(t('users.updated'));
       setEditingUser(null);
+      setDetailUser((prev) => (prev?.id === updated.id ? updated : prev));
+      setQrUser((prev) => (prev?.id === updated.id ? updated : prev));
       invalidateUsers();
     },
     onError: (e) => showErrorToast(e, t('users.updateFailed')),
   });
+
+  const handleSaveUser = () => {
+    const errs: Record<string, string> = {};
+    if (!uEmail.trim() || !uEmail.includes('@')) {
+      errs.email = t('users.singleEmailRequired');
+    }
+    if (uPassword.trim() && uPassword.trim().length < 8) {
+      errs.password = t('users.passwordMinLen');
+    }
+    if (uUpGb.trim() !== initialTrafficRef.current.up && uUpGb.trim() !== '') {
+      if (parseGbToBytesSafe(uUpGb) === null) errs.u = t('users.quotaInvalid');
+    }
+    if (uDownGb.trim() !== initialTrafficRef.current.down && uDownGb.trim() !== '') {
+      if (parseGbToBytesSafe(uDownGb) === null) errs.d = t('users.quotaInvalid');
+    }
+    if (uTotalGb.trim() !== initialTrafficRef.current.total && uTotalGb.trim() !== '') {
+      if (parseGbToBytesSafe(uTotalGb) === null) errs.transfer_enable = t('users.quotaInvalid');
+    }
+    if (Object.keys(errs).length > 0) {
+      setEditErrors(errs);
+      return;
+    }
+    setEditErrors({});
+    updateUserMut.mutate();
+  };
 
   const quickBanMut = useMutation({
     mutationFn: ({ id, banned }: { id: number; banned: boolean }) =>
@@ -440,8 +882,22 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
 
   const rotateSecretMut = useMutation({
     mutationFn: rotateUserSecret,
-    onSuccess: () => {
-      toast.success(t('users.secretRotated'));
+    onSuccess: (res, userId) => {
+      const mergeCreds = (prev: ConsoleUserDTO | null): ConsoleUserDTO | null => {
+        if (!prev || prev.id !== userId) return prev;
+        return {
+          ...prev,
+          uuid: res.uuid || prev.uuid,
+          token: res.token || prev.token,
+          subscribe_url: res.subscribe_url || prev.subscribe_url,
+        };
+      };
+      const liveViewOpen =
+        editingUser?.id === userId || qrUser?.id === userId || detailUser?.id === userId;
+      setEditingUser(mergeCreds);
+      setQrUser(mergeCreds);
+      setDetailUser(mergeCreds);
+      toast.success(liveViewOpen ? t('users.qrRotatedLive') : t('users.secretRotated'));
       setRotateTarget(null);
       invalidateUsers();
     },
@@ -472,9 +928,12 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
 
   const deleteUserMut = useMutation({
     mutationFn: deleteConsoleUser,
-    onSuccess: () => {
+    onSuccess: (_res, id) => {
       toast.success(t('users.deleted'));
       setDeleteTarget(null);
+      setEditingUser((prev) => (prev?.id === id ? null : prev));
+      setQrUser((prev) => (prev?.id === id ? null : prev));
+      setDetailUser((prev) => (prev?.id === id ? null : prev));
       invalidateUsers();
     },
     onError: (e) => showErrorToast(e, t('common.opFailed')),
@@ -485,6 +944,29 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     onSuccess: () => {
       toast.success(t('users.orderAssigned'));
       setAssignUser(null);
+      setAssignError('');
+    },
+    onError: (e) => showErrorToast(e, t('common.opFailed')),
+  });
+
+  const createSingleUserMut = useMutation({
+    mutationFn: createConsoleUser,
+    onSuccess: (created) => {
+      toast.success(t('users.singleCreated'));
+      setGenOpen(false);
+      setCreateErrors({});
+      setGeneratedUsers([
+        {
+          id: created.id,
+          email: created.email,
+          password: created.initial_password || singlePassword.trim() || '••••••••',
+          uuid: created.uuid,
+          token: created.token,
+          subscribe_url: created.subscribe_url,
+          expired_at: created.expired_at,
+        },
+      ]);
+      invalidateUsers();
     },
     onError: (e) => showErrorToast(e, t('common.opFailed')),
   });
@@ -492,8 +974,13 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
   const genUsersMut = useMutation({
     mutationFn: generateConsoleUsers,
     onSuccess: (res) => {
-      toast.success(t('users.accountsGenerated', { count: res.users.length }));
+      toast.success(
+        res.users.length === 1
+          ? t('users.singleCreated')
+          : t('users.accountsGenerated', { count: res.users.length }),
+      );
       setGenOpen(false);
+      setCreateErrors({});
       setGeneratedUsers(res.users);
       invalidateUsers();
     },
@@ -507,6 +994,7 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
       setBroadcastOpen(false);
       setBroadcastSubject('');
       setBroadcastContent('');
+      setBroadcastErrors({});
     },
     onError: (e) => showErrorToast(e, t('common.opFailed')),
   });
@@ -515,7 +1003,7 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     mutationFn: () =>
       batchBanUsers({
         ids: selectedKeys.length > 0 ? selectedKeys.map(Number) : undefined,
-        filter: selectedKeys.length === 0 ? filters : undefined,
+        filter: selectedKeys.length === 0 ? effectiveFilters : undefined,
         banned: true,
       }),
     onSuccess: (res) => {
@@ -528,15 +1016,19 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
   });
 
   const openEditDrawer = (u: ConsoleUserDTO) => {
+    const upStr = ((u.u ?? 0) / BYTES_PER_GB).toFixed(2);
+    const downStr = ((u.d ?? 0) / BYTES_PER_GB).toFixed(2);
+    const totalStr = ((u.transfer_enable ?? 0) / BYTES_PER_GB).toFixed(2);
+    initialTrafficRef.current = { up: upStr, down: downStr, total: totalStr };
     setEditingUser(u);
     setUEmail(u.email);
     setUPassword('');
     setUInviter(u.inviter_email ?? '');
     setUBalance(centsToMajorInput(u.balance));
     setUCommBal(centsToMajorInput(u.commission_balance));
-    setUUpGb(((u.u ?? 0) / 1024 ** 3).toFixed(2));
-    setUDownGb(((u.d ?? 0) / 1024 ** 3).toFixed(2));
-    setUTotalGb(((u.transfer_enable ?? 0) / 1024 ** 3).toFixed(2));
+    setUUpGb(upStr);
+    setUDownGb(downStr);
+    setUTotalGb(totalStr);
     setUExpiredAt(toLocalDateTimeInput(u.expired_at));
     setUPlanId(u.plan_id ? String(u.plan_id) : '');
     setUBanned(u.banned);
@@ -548,7 +1040,98 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     setUAdmin(u.is_admin);
     setUStaff(u.is_staff);
     setURemarks(u.remarks ?? '');
+    setEditErrors({});
   };
+
+  const openCreateModal = (mode: 'single' | 'batch' = 'single') => {
+    setCreateTab(mode);
+    setCreateErrors({});
+    setSingleEmail('');
+    setSinglePassword('');
+    setSinglePlanId('');
+    setSingleExpired('');
+    setSingleRemarks('');
+    setGenRemarks('');
+    setGenOpen(true);
+  };
+
+  const handleCreateSubmit = (e?: FormEvent) => {
+    e?.preventDefault();
+    const errs: Record<string, string> = {};
+    if (createTab === 'single') {
+      const trimmedEmail = singleEmail.trim();
+      const atIdx = trimmedEmail.indexOf('@');
+      const local = atIdx > 0 ? trimmedEmail.slice(0, atIdx).trim() : '';
+      const domain = atIdx > 0 ? trimmedEmail.slice(atIdx + 1).trim() : '';
+      if (!local || !domain || !domain.includes('.')) {
+        errs.singleEmail = t('users.singleEmailRequired');
+      }
+      if (singlePassword.trim() && singlePassword.trim().length < 8) {
+        errs.singlePassword = t('users.passwordMinLen');
+      }
+      if (Object.keys(errs).length > 0) {
+        setCreateErrors(errs);
+        return;
+      }
+      setCreateErrors({});
+      createSingleUserMut.mutate({
+        email: trimmedEmail,
+        password: singlePassword.trim() || undefined,
+        plan_id: singlePlanId ? Number(singlePlanId) : null,
+        expired_at: singleExpired ? fromLocalDateTimeInput(singleExpired) : null,
+        remarks: singleRemarks.trim() || null,
+      });
+      return;
+    }
+
+    const domain = genDomain.trim().replace(/^@/, '');
+    const countNum = Number(genCount);
+    if (!domain || !domain.includes('.')) {
+      errs.genDomain = t('users.batchDomainRequired');
+    }
+    if (!Number.isInteger(countNum) || countNum < 1 || countNum > 500) {
+      errs.genCount = t('users.batchCountInvalid');
+    }
+    if (genPassword.trim() && genPassword.trim().length < 8) {
+      errs.genPassword = t('users.passwordMinLen');
+    }
+    if (Object.keys(errs).length > 0) {
+      setCreateErrors(errs);
+      return;
+    }
+    setCreateErrors({});
+    genUsersMut.mutate({
+      email_prefix: genPrefix.trim() || undefined,
+      email_domain: domain,
+      password: genPassword.trim() || undefined,
+      plan_id: genPlanId ? Number(genPlanId) : null,
+      expired_at: genExpired ? fromLocalDateTimeInput(genExpired) : null,
+      remarks: genRemarks.trim() || undefined,
+      generate_count: countNum,
+    });
+  };
+
+  const addTrafficQuotaGb = (deltaGb: number) => {
+    const current = Number(uTotalGb);
+    const next = (Number.isFinite(current) && current > 0 ? current : 0) + deltaGb;
+    setUTotalGb(next.toFixed(2));
+    setEditErrors((prev) => {
+      if (!prev.transfer_enable) return prev;
+      const copy = { ...prev };
+      delete copy.transfer_enable;
+      return copy;
+    });
+  };
+
+  const totalQuotaHint = useMemo(() => {
+    const num = Number(uTotalGb);
+    if (uTotalGb.trim() === '' || !Number.isFinite(num) || num < 0) return undefined;
+    const bytes = num * BYTES_PER_GB;
+    if (bytes >= UNLIMITED_QUOTA_BYTES) {
+      return t('users.quotaUnlimitedHint', { val: formatBytes(bytes, 1) });
+    }
+    return t('users.quotaApprox', { val: formatBytes(bytes, 1) });
+  }, [uTotalGb, t]);
 
   const userColumns: DataTableColumn<ConsoleUserDTO>[] = [
     {
@@ -569,7 +1152,7 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
         <div className="space-y-0.5">
           <div className="flex items-center gap-1.5">
             <span
-              className="max-w-[190px] truncate font-medium text-[var(--ink-primary)]"
+              className="max-w-[175px] truncate font-medium text-[var(--ink-primary)]"
               title={u.email}
             >
               {u.email}
@@ -586,7 +1169,7 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
           </div>
           {u.remarks ? (
             <div
-              className="max-w-[190px] truncate text-[11px] text-[var(--ink-muted)]"
+              className="max-w-[175px] truncate text-[11px] text-[var(--ink-muted)]"
               title={u.remarks}
             >
               {u.remarks}
@@ -622,12 +1205,12 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
         const planText = u.plan_name || (u.plan_id ? `#${u.plan_id}` : t('common.none'));
         return (
           <div className="text-xs">
-            <div className="max-w-[130px] truncate font-medium" title={planText}>
+            <div className="max-w-[125px] truncate font-medium" title={planText}>
               {planText}
             </div>
             {u.group_name ? (
               <div
-                className="max-w-[130px] truncate text-[11px] text-[var(--ink-muted)]"
+                className="max-w-[125px] truncate text-[11px] text-[var(--ink-muted)]"
                 title={u.group_name}
               >
                 {u.group_name}
@@ -645,17 +1228,39 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
       render: (u) => {
         const used = (u.u ?? 0) + (u.d ?? 0);
         const total = u.transfer_enable ?? 0;
-        const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+        const isUnlimitedQuota = total >= UNLIMITED_QUOTA_BYTES;
+        const pct = isUnlimitedQuota
+          ? used > 0
+            ? 4
+            : 0
+          : total > 0
+            ? Math.min(100, Math.round((used / total) * 100))
+            : 0;
         return (
-          <div className="min-w-[120px] space-y-1">
-            <div className="flex justify-between font-mono text-[11px] tabular-nums">
+          <div
+            className="min-w-[120px] space-y-1"
+            title={
+              isUnlimitedQuota
+                ? `${formatBytes(used, 1)} / ${formatBytes(total, 1)}`
+                : undefined
+            }
+          >
+            <div className="flex justify-between gap-1 font-mono text-[11px] tabular-nums">
               <span>{formatBytes(used, 1)}</span>
-              <span className="text-[var(--ink-muted)]">/ {formatBytes(total, 1)}</span>
+              <span className="text-[var(--ink-muted)]">
+                / {isUnlimitedQuota ? t('users.quotaUnlimited') : formatBytes(total, 1)}
+              </span>
             </div>
             <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
               <div
                 className={`h-full rounded-full ${
-                  pct >= 95 ? 'bg-rose-500' : pct >= 75 ? 'bg-amber-500' : 'bg-emerald-500'
+                  isUnlimitedQuota
+                    ? 'bg-emerald-500'
+                    : pct >= 95
+                      ? 'bg-rose-500'
+                      : pct >= 75
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500'
                 }`}
                 style={{ width: `${pct}%` }}
               />
@@ -712,10 +1317,20 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
       key: 'actions',
       header: t('common.actions'),
       align: 'right',
-      headerClassName: 'px-3',
-      className: 'px-3 whitespace-nowrap',
+      headerClassName: 'px-2.5',
+      className: 'px-2.5 whitespace-nowrap',
       render: (u) => (
         <div className="flex flex-nowrap items-center justify-end gap-0.5 whitespace-nowrap">
+          <Button
+            size="icon"
+            variant="ghost"
+            title={t('users.actQr')}
+            aria-label={t('users.actQr')}
+            onClick={() => setQrUser(u)}
+            className="h-7 w-7 shrink-0 text-[var(--accent-primary)] hover:bg-[var(--accent-soft)]"
+          >
+            <QrCode className="h-3.5 w-3.5" />
+          </Button>
           <Button
             size="icon"
             variant="ghost"
@@ -926,7 +1541,10 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => setBroadcastOpen(true)}
+                onClick={() => {
+                  setBroadcastErrors({});
+                  setBroadcastOpen(true);
+                }}
                 leftIcon={<Mail className="h-3.5 w-3.5" />}
               >
                 {t('users.sendMailBtn')}
@@ -935,7 +1553,9 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  exportUsersCsv(filters).catch((e) => showErrorToast(e, t('users.csvExportFailed')))
+                  exportUsersCsv(effectiveFilters).catch((e) =>
+                    showErrorToast(e, t('users.csvExportFailed')),
+                  )
                 }
                 leftIcon={<Download className="h-3.5 w-3.5" />}
               >
@@ -951,10 +1571,10 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
               </Button>
               <Button
                 size="sm"
-                onClick={() => setGenOpen(true)}
+                onClick={() => openCreateModal('single')}
                 leftIcon={<UserPlus className="h-3.5 w-3.5" />}
               >
-                {t('users.batchGenBtn')}
+                {t('users.addUserBtn')}
               </Button>
             </>
           ) : (
@@ -982,6 +1602,71 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
 
       {tab === 'users' ? (
         <div className="space-y-3">
+          {/* Debounced Quick Search (300ms) + Inline Clear + Quick Status Chips */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative min-w-[240px] flex-1 max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    setDebouncedSearch(searchInput);
+                    setPage(1);
+                  }
+                }}
+                placeholder={t('users.search')}
+                className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] pl-9 pr-8 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/80 transition-colors focus:border-[var(--ink-primary)]/45 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/15"
+              />
+              {searchInput ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    setDebouncedSearch('');
+                    setPage(1);
+                  }}
+                  aria-label={t('common.clearSearch')}
+                  className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: 'all', label: t('users.quickAll') },
+                  { key: 'active', label: t('users.quickActive') },
+                  { key: 'banned', label: t('users.quickBanned') },
+                  { key: 'admins', label: t('users.quickAdmins') },
+                ] as const
+              ).map((chip) => {
+                const active = quickStatus === chip.key;
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={() => {
+                      setQuickStatus(chip.key);
+                      setPage(1);
+                    }}
+                    className={cn(
+                      'rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                      active
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                        : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]',
+                    )}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {filters.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-3 py-2 text-xs">
               <span className="font-medium text-[var(--ink-secondary)]">
@@ -1028,14 +1713,17 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             selectable
             selectedKeys={selectedKeys}
             onSelectedKeysChange={setSelectedKeys}
-            searchable
-            searchValue={search}
-            onSearchChange={(q) => {
-              setSearch(q);
-              setPage(1);
-            }}
-            searchPlaceholder={t('users.search')}
             emptyTitle={t('users.emptyUsers')}
+            emptyDescription={t('users.emptyUsersDesc')}
+            emptyAction={
+              <Button
+                size="sm"
+                onClick={() => openCreateModal('single')}
+                leftIcon={<UserPlus className="h-3.5 w-3.5" />}
+              >
+                {t('users.addUserBtn')}
+              </Button>
+            }
             sortKey={sortKey}
             sortDir={sortDir}
             onSortChange={(k, d) => {
@@ -1152,6 +1840,44 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
           }
         />
       )}
+
+      {/* User Subscription QR Modal (Row Quick Action) */}
+      <Modal
+        open={Boolean(qrUser)}
+        onClose={() => setQrUser(null)}
+        title={qrUser ? t('users.qrModalTitle', { email: qrUser.email }) : t('users.actQr')}
+        description={t('users.qrModalDesc')}
+        size="md"
+      >
+        {qrUser ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-semibold text-[var(--ink-muted)]">#{qrUser.id}</span>
+                <span className="font-medium text-[var(--ink-primary)]">
+                  {qrUser.plan_name || t('common.none')}
+                </span>
+                <Badge variant={qrUser.banned ? 'danger' : 'success'} size="sm" dot>
+                  {qrUser.banned ? t('users.banned') : t('common.active')}
+                </Badge>
+              </div>
+              <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                {formatBytes((qrUser.u ?? 0) + (qrUser.d ?? 0), 1)} /{' '}
+                {(qrUser.transfer_enable ?? 0) >= UNLIMITED_QUOTA_BYTES
+                  ? t('users.quotaUnlimited')
+                  : formatBytes(qrUser.transfer_enable, 1)}
+              </span>
+            </div>
+
+            <UserSubscriptionQrPanel
+              user={qrUser}
+              variant="modal"
+              onRotateRequest={() => setRotateTarget(qrUser)}
+              rotating={rotateSecretMut.isPending && rotateTarget?.id === qrUser.id}
+            />
+          </div>
+        ) : null}
+      </Modal>
 
       {/* 16-Field Multi-Condition Filter Builder Drawer */}
       <Drawer
@@ -1279,13 +2005,42 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             <Button variant="outline" onClick={() => setEditingUser(null)}>
               {t('common.cancel')}
             </Button>
-            <Button loading={updateUserMut.isPending} onClick={() => updateUserMut.mutate()}>
+            <Button loading={updateUserMut.isPending} onClick={handleSaveUser}>
               {t('users.saveChanges')}
             </Button>
           </>
         }
       >
-        <div className="space-y-6">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSaveUser();
+          }}
+          className="space-y-6"
+        >
+          {/* Dedicated User Subscription & QR Code Section */}
+          {editingUser ? (
+            <div className="space-y-3 rounded-2xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/35 p-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--ink-primary)]">
+                    <QrCode className="h-4 w-4 text-[var(--accent-primary)]" />
+                    {t('users.qrSectionTitle')}
+                  </div>
+                  <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                    {t('users.qrSectionDesc')}
+                  </p>
+                </div>
+              </div>
+              <UserSubscriptionQrPanel
+                user={editingUser}
+                variant="drawer"
+                onRotateRequest={() => setRotateTarget(editingUser)}
+                rotating={rotateSecretMut.isPending && rotateTarget?.id === editingUser.id}
+              />
+            </div>
+          ) : null}
+
           <div className="space-y-3">
             <div className="text-xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
               {t('users.sectionAccount')}
@@ -1294,13 +2049,21 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
               <Input
                 label={t('users.email')}
                 value={uEmail}
-                onChange={(e) => setUEmail(e.target.value)}
+                error={editErrors.email}
+                onChange={(e) => {
+                  setUEmail(e.target.value);
+                  setEditErrors((prev) => ({ ...prev, email: '' }));
+                }}
               />
               <Input
                 label={t('users.newPassword')}
                 type="password"
                 value={uPassword}
-                onChange={(e) => setUPassword(e.target.value)}
+                error={editErrors.password}
+                onChange={(e) => {
+                  setUPassword(e.target.value);
+                  setEditErrors((prev) => ({ ...prev, password: '' }));
+                }}
               />
               <Input
                 label={t('users.inviterEmail')}
@@ -1343,62 +2106,135 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
                 label={t('users.uploadedGb')}
                 type="number"
                 step="0.01"
+                min={0}
                 value={uUpGb}
-                onChange={(e) => setUUpGb(e.target.value)}
+                error={editErrors.u}
+                onChange={(e) => {
+                  setUUpGb(e.target.value);
+                  setEditErrors((prev) => ({ ...prev, u: '' }));
+                }}
               />
               <Input
                 label={t('users.downloadedGb')}
                 type="number"
                 step="0.01"
+                min={0}
                 value={uDownGb}
-                onChange={(e) => setUDownGb(e.target.value)}
+                error={editErrors.d}
+                onChange={(e) => {
+                  setUDownGb(e.target.value);
+                  setEditErrors((prev) => ({ ...prev, d: '' }));
+                }}
               />
-              <Input
-                label={t('users.totalQuotaGb')}
-                type="number"
-                step="0.01"
-                value={uTotalGb}
-                onChange={(e) => setUTotalGb(e.target.value)}
-              />
+              <div className="space-y-1.5">
+                <Input
+                  label={t('users.totalQuotaGb')}
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={uTotalGb}
+                  hint={totalQuotaHint}
+                  error={editErrors.transfer_enable}
+                  onChange={(e) => {
+                    setUTotalGb(e.target.value);
+                    setEditErrors((prev) => ({ ...prev, transfer_enable: '' }));
+                  }}
+                />
+                <div className="flex flex-wrap gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => addTrafficQuotaGb(50)}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    +50 GB
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => addTrafficQuotaGb(100)}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    +100 GB
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => addTrafficQuotaGb(500)}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    +500 GB
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setUTotalGb('1024.00')}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    1 TB
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setUUpGb('0.00');
+                      setUDownGb('0.00');
+                    }}
+                    className="h-6 px-2 text-[11px] text-amber-600 dark:text-amber-400"
+                  >
+                    {t('users.trafficResetUsed')}
+                  </Button>
+                </div>
+              </div>
               <div className="space-y-1.5">
                 <Input
                   label={t('users.expiryDate')}
                   type="datetime-local"
                   value={uExpiredAt}
+                  hint={t('users.expiryPresetHint')}
                   onChange={(e) => setUExpiredAt(e.target.value)}
                 />
                 <div className="flex flex-wrap gap-1">
                   <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setUExpiredAt((prev) => extendLocalDateTime(prev, 30))}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    {t('users.preset30d')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setUExpiredAt((prev) => extendLocalDateTime(prev, 90))}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    {t('users.preset90d')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setUExpiredAt((prev) => extendLocalDateTime(prev, 365))}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    {t('users.preset1y')}
+                  </Button>
+                  <Button
+                    type="button"
                     size="sm"
                     variant="ghost"
                     onClick={() => setUExpiredAt('')}
                     className="h-6 px-2 text-[11px]"
                   >
                     {t('common.permanent')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      setUExpiredAt(
-                        toLocalDateTimeInput(Math.floor(Date.now() / 1000) + 30 * 86400),
-                      )
-                    }
-                    className="h-6 px-2 text-[11px]"
-                  >
-                    {isZh ? '+30 天' : '+30d'}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      setUExpiredAt(
-                        toLocalDateTimeInput(Math.floor(Date.now() / 1000) + 90 * 86400),
-                      )
-                    }
-                    className="h-6 px-2 text-[11px]"
-                  >
-                    {isZh ? '+90 天' : '+90d'}
                   </Button>
                 </div>
               </div>
@@ -1459,10 +2295,11 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             <Switch checked={uAdmin} onChange={setUAdmin} label={t('users.administrator')} />
             <Switch checked={uStaff} onChange={setUStaff} label={t('users.supportStaff')} />
           </div>
-        </div>
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Drawer>
 
-      {/* View User Details Modal */}
+      {/* View User Details Modal (with compact Subscription QR card) */}
       <Modal
         open={Boolean(detailUser)}
         onClose={() => setDetailUser(null)}
@@ -1478,7 +2315,9 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               <div className="rounded-xl border border-[var(--border-default)] p-3">
                 <div className="text-[var(--ink-muted)]">{t('users.email')}</div>
-                <div className="mt-0.5 font-semibold">{detailUser.email}</div>
+                <div className="mt-0.5 truncate font-semibold" title={detailUser.email}>
+                  {detailUser.email}
+                </div>
               </div>
               <div className="rounded-xl border border-[var(--border-default)] p-3">
                 <div className="text-[var(--ink-muted)]">{t('users.planGroup')}</div>
@@ -1501,9 +2340,14 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
               </div>
               <div className="rounded-xl border border-[var(--border-default)] p-3">
                 <div className="text-[var(--ink-muted)]">{t('users.quotaNextReset')}</div>
-                <div className="mt-0.5 tabular-nums">
-                  {formatBytes(detailUser.transfer_enable)} ·{' '}
-                  {formatDateTime(detailUser.next_reset_at, dateLocale)}
+                <div
+                  className="mt-0.5 tabular-nums"
+                  title={formatBytes(detailUser.transfer_enable)}
+                >
+                  {(detailUser.transfer_enable ?? 0) >= UNLIMITED_QUOTA_BYTES
+                    ? t('users.quotaUnlimited')
+                    : formatBytes(detailUser.transfer_enable)}{' '}
+                  · {formatDateTime(detailUser.next_reset_at, dateLocale)}
                 </div>
               </div>
               <div className="rounded-xl border border-[var(--border-default)] p-3">
@@ -1514,36 +2358,33 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
                 </div>
               </div>
             </div>
-            <div className="space-y-2 rounded-xl border border-[var(--border-default)] p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold">UUID</span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (await copyToClipboard(detailUser.uuid)) toast.success(t('users.uuidCopied'));
-                  }}
-                  className="inline-flex items-center gap-1 font-mono text-[var(--accent-primary)] cursor-pointer"
-                >
-                  {detailUser.uuid} <Copy className="h-3 w-3" />
-                </button>
+
+            {/* UUID Quick Copy */}
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] px-3.5 py-2.5">
+              <span className="font-semibold">UUID</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (await copyToClipboard(detailUser.uuid)) toast.success(t('users.uuidCopied'));
+                }}
+                className="inline-flex items-center gap-1 font-mono text-[var(--accent-primary)] hover:underline cursor-pointer"
+              >
+                {detailUser.uuid} <Copy className="h-3 w-3" />
+              </button>
+            </div>
+
+            {/* Compact Subscription QR Card */}
+            <div className="space-y-3 rounded-2xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/35 p-4">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--ink-primary)]">
+                <QrCode className="h-4 w-4 text-[var(--accent-primary)]" />
+                {t('users.qrSectionTitle')}
               </div>
-              {detailUser.subscribe_url ? (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold">{t('users.subscribeUrl')}</span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (await copyToClipboard(detailUser.subscribe_url!)) {
-                        toast.success(t('users.subUrlCopied'));
-                      }
-                    }}
-                    className="inline-flex max-w-md items-center gap-1 truncate font-mono text-[var(--accent-primary)] cursor-pointer"
-                  >
-                    <span className="truncate">{detailUser.subscribe_url}</span>
-                    <Copy className="h-3 w-3 shrink-0" />
-                  </button>
-                </div>
-              ) : null}
+              <UserSubscriptionQrPanel
+                user={detailUser}
+                variant="compact"
+                onRotateRequest={() => setRotateTarget(detailUser)}
+                rotating={rotateSecretMut.isPending && rotateTarget?.id === detailUser.id}
+              />
             </div>
           </div>
         ) : null}
@@ -1604,7 +2445,9 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
               <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/40 p-3 text-xs tabular-nums">
                 {t('users.currentUsed')}{' '}
                 <strong>{formatBytes((resetUser?.u ?? 0) + (resetUser?.d ?? 0))}</strong> /{' '}
-                {formatBytes(resetUser?.transfer_enable)}
+                {(resetUser?.transfer_enable ?? 0) >= UNLIMITED_QUOTA_BYTES
+                  ? t('users.quotaUnlimited')
+                  : formatBytes(resetUser?.transfer_enable)}
               </div>
               <Textarea
                 label={t('users.auditReason')}
@@ -1698,7 +2541,10 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
       {/* Assign Order Modal */}
       <Modal
         open={Boolean(assignUser)}
-        onClose={() => setAssignUser(null)}
+        onClose={() => {
+          setAssignUser(null);
+          setAssignError('');
+        }}
         title={t('users.assignTitle', { email: assignUser?.email ?? '' })}
         size="sm"
         footer={
@@ -1711,9 +2557,10 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
               onClick={() => {
                 const cents = majorInputToCents(assignAmount);
                 if (!assignUser || !assignPlanId || cents === null) {
-                  toast.error(t('users.assignRequired'));
+                  setAssignError(t('users.assignRequired'));
                   return;
                 }
+                setAssignError('');
                 assignOrderMut.mutate({
                   email: assignUser.email,
                   plan_id: Number(assignPlanId),
@@ -1727,34 +2574,74 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
           </>
         }
       >
-        <div className="space-y-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const cents = majorInputToCents(assignAmount);
+            if (!assignUser || !assignPlanId || cents === null) {
+              setAssignError(t('users.assignRequired'));
+              return;
+            }
+            setAssignError('');
+            assignOrderMut.mutate({
+              email: assignUser.email,
+              plan_id: Number(assignPlanId),
+              period: assignPeriod,
+              total_amount: cents,
+            });
+          }}
+          className="space-y-4"
+        >
           <Select
             label={t('orders.plan')}
             value={assignPlanId}
-            onChange={(e) => setAssignPlanId(e.target.value)}
+            onChange={(e) => {
+              const nextPlanId = e.target.value;
+              setAssignPlanId(nextPlanId);
+              const plan = (plansQuery.data ?? []).find((p) => String(p.id) === nextPlanId);
+              const priceCents = plan?.prices?.[assignPeriod];
+              if (typeof priceCents === 'number') {
+                setAssignAmount(centsToMajorInput(priceCents));
+              }
+              setAssignError('');
+            }}
             options={(plansQuery.data ?? []).map((p) => ({ value: String(p.id), label: p.name }))}
           />
           <Select
             label={t('orders.period')}
             value={assignPeriod}
-            onChange={(e) => setAssignPeriod(e.target.value as PeriodKey)}
+            onChange={(e) => {
+              const nextPeriod = e.target.value as PeriodKey;
+              setAssignPeriod(nextPeriod);
+              const plan = (plansQuery.data ?? []).find((p) => String(p.id) === assignPlanId);
+              const priceCents = plan?.prices?.[nextPeriod];
+              if (typeof priceCents === 'number') {
+                setAssignAmount(centsToMajorInput(priceCents));
+              }
+            }}
             options={ALL_PERIOD_KEYS.map((p) => ({ value: p, label: periodLabel(p) }))}
           />
           <Input
             label={t('users.amountLabel', { currency })}
             type="number"
             step="0.01"
+            min={0}
             value={assignAmount}
-            onChange={(e) => setAssignAmount(e.target.value)}
+            error={assignError}
+            onChange={(e) => {
+              setAssignAmount(e.target.value);
+              setAssignError('');
+            }}
           />
-        </div>
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
-      {/* Batch Generate Users Modal */}
+      {/* Single Create / Batch Generate Users Modal */}
       <Modal
         open={genOpen}
         onClose={() => setGenOpen(false)}
-        title={t('users.batchGenTitle')}
+        title={t('users.createSingleTitle')}
         size="md"
         footer={
           <>
@@ -1762,84 +2649,214 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
               {t('common.cancel')}
             </Button>
             <Button
-              loading={genUsersMut.isPending}
-              onClick={() =>
-                genUsersMut.mutate({
-                  email_prefix: genPrefix.trim() || undefined,
-                  email_domain: genDomain.trim() || undefined,
-                  password: genPassword.trim() || undefined,
-                  plan_id: genPlanId ? Number(genPlanId) : null,
-                  expired_at: genExpired ? fromLocalDateTimeInput(genExpired) : null,
-                  generate_count: Math.max(1, Number(genCount) || 1),
-                })
-              }
+              loading={createSingleUserMut.isPending || genUsersMut.isPending}
+              onClick={() => handleCreateSubmit()}
             >
-              {t('gc.genBtn')}
+              {createTab === 'single' ? t('users.singleCreateBtn') : t('gc.genBtn')}
             </Button>
           </>
         }
       >
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Input
-            label={t('users.emailPrefix')}
-            value={genPrefix}
-            onChange={(e) => setGenPrefix(e.target.value)}
-            placeholder="member"
-          />
-          <Input
-            label={t('users.emailDomain')}
-            value={genDomain}
-            onChange={(e) => setGenDomain(e.target.value)}
-            placeholder="example.com"
-          />
-          <Input
-            label={t('users.passwordAuto')}
-            value={genPassword}
-            onChange={(e) => setGenPassword(e.target.value)}
-          />
-          <Input
-            label={t('users.count')}
-            type="number"
-            min={1}
-            max={500}
-            value={genCount}
-            onChange={(e) => setGenCount(e.target.value)}
-          />
-          <Select
-            label={t('users.assignPlanOpt')}
-            value={genPlanId}
-            onChange={(e) => setGenPlanId(e.target.value)}
-            options={[
-              { value: '', label: t('common.none') },
-              ...(plansQuery.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
+        <form onSubmit={handleCreateSubmit} className="space-y-4">
+          <Tabs
+            value={createTab}
+            onChange={(next) => {
+              setCreateTab(next);
+              setCreateErrors({});
+            }}
+            items={[
+              { key: 'single', label: t('users.tabSingleCreate') },
+              { key: 'batch', label: t('users.tabBatchGen') },
             ]}
           />
-          <Input
-            label={t('users.expiryOpt')}
-            type="datetime-local"
-            value={genExpired}
-            onChange={(e) => setGenExpired(e.target.value)}
-          />
-        </div>
+
+          {createTab === 'single' ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Input
+                  label={t('users.email')}
+                  type="email"
+                  required
+                  value={singleEmail}
+                  error={createErrors.singleEmail}
+                  onChange={(e) => {
+                    setSingleEmail(e.target.value);
+                    setCreateErrors((prev) => ({ ...prev, singleEmail: '' }));
+                  }}
+                  placeholder="customer@example.com"
+                />
+                <Input
+                  label={t('users.passwordAuto')}
+                  type="password"
+                  value={singlePassword}
+                  error={createErrors.singlePassword}
+                  onChange={(e) => {
+                    setSinglePassword(e.target.value);
+                    setCreateErrors((prev) => ({ ...prev, singlePassword: '' }));
+                  }}
+                />
+                <Select
+                  label={t('users.assignPlanOpt')}
+                  value={singlePlanId}
+                  onChange={(e) => setSinglePlanId(e.target.value)}
+                  options={[
+                    { value: '', label: t('common.none') },
+                    ...(plansQuery.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
+                  ]}
+                />
+                <div className="space-y-1.5">
+                  <Input
+                    label={t('users.expiryOpt')}
+                    type="datetime-local"
+                    value={singleExpired}
+                    onChange={(e) => setSingleExpired(e.target.value)}
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setSingleExpired((prev) => extendLocalDateTime(prev, 30))}
+                      className="h-6 px-2 text-[11px]"
+                    >
+                      {t('users.preset30d')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setSingleExpired((prev) => extendLocalDateTime(prev, 90))}
+                      className="h-6 px-2 text-[11px]"
+                    >
+                      {t('users.preset90d')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setSingleExpired((prev) => extendLocalDateTime(prev, 365))}
+                      className="h-6 px-2 text-[11px]"
+                    >
+                      {t('users.preset1y')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setSingleExpired('')}
+                      className="h-6 px-2 text-[11px]"
+                    >
+                      {t('common.permanent')}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+              <Input
+                label={t('users.remarksOpt')}
+                value={singleRemarks}
+                onChange={(e) => setSingleRemarks(e.target.value)}
+                placeholder={t('users.remarksPlaceholder')}
+              />
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Input
+                  label={t('users.emailPrefix')}
+                  value={genPrefix}
+                  onChange={(e) => setGenPrefix(e.target.value)}
+                  placeholder="member"
+                />
+                <Input
+                  label={t('users.emailDomain')}
+                  required
+                  value={genDomain}
+                  error={createErrors.genDomain}
+                  onChange={(e) => {
+                    setGenDomain(e.target.value);
+                    setCreateErrors((prev) => ({ ...prev, genDomain: '' }));
+                  }}
+                  placeholder="example.com"
+                />
+                <Input
+                  label={t('users.passwordAuto')}
+                  value={genPassword}
+                  error={createErrors.genPassword}
+                  onChange={(e) => {
+                    setGenPassword(e.target.value);
+                    setCreateErrors((prev) => ({ ...prev, genPassword: '' }));
+                  }}
+                />
+                <Input
+                  label={t('users.count')}
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={genCount}
+                  error={createErrors.genCount}
+                  onChange={(e) => {
+                    setGenCount(e.target.value);
+                    setCreateErrors((prev) => ({ ...prev, genCount: '' }));
+                  }}
+                />
+                <Select
+                  label={t('users.assignPlanOpt')}
+                  value={genPlanId}
+                  onChange={(e) => setGenPlanId(e.target.value)}
+                  options={[
+                    { value: '', label: t('common.none') },
+                    ...(plansQuery.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
+                  ]}
+                />
+                <Input
+                  label={t('users.expiryOpt')}
+                  type="datetime-local"
+                  value={genExpired}
+                  onChange={(e) => setGenExpired(e.target.value)}
+                />
+              </div>
+              <Input
+                label={t('users.remarksOpt')}
+                value={genRemarks}
+                onChange={(e) => setGenRemarks(e.target.value)}
+                placeholder={t('users.remarksPlaceholder')}
+              />
+            </div>
+          )}
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
-      {/* Generated Users Output */}
+      {/* Generated Users Output (with live QR when single user has subscribe_url) */}
       <Modal
         open={Boolean(generatedUsers)}
         onClose={() => setGeneratedUsers(null)}
         title={t('users.generatedAccountsTitle', { count: generatedUsers?.length ?? 0 })}
-        size="md"
+        size={generatedUsers?.length === 1 && generatedUsers[0]?.subscribe_url ? 'lg' : 'md'}
         footer={
           <>
             <Button variant="outline" onClick={() => setGeneratedUsers(null)}>
               {t('common.close')}
             </Button>
             <Button
+              variant="outline"
+              onClick={async () => {
+                if (!generatedUsers) return;
+                const text = generatedUsers.map((u) => `${u.email} | ${u.password}`).join('\n');
+                if (await copyToClipboard(text)) toast.success(t('common.copied'));
+              }}
+              leftIcon={<Copy className="h-3.5 w-3.5" />}
+            >
+              {t('common.copyAll')}
+            </Button>
+            <Button
               onClick={() => {
                 if (!generatedUsers) return;
                 const csv = [
-                  'email,password',
-                  ...generatedUsers.map((u) => `${u.email},${u.password}`),
+                  'email,password,subscribe_url',
+                  ...generatedUsers.map(
+                    (u) => `${u.email},${u.password},${u.subscribe_url ?? ''}`,
+                  ),
                 ].join('\n');
                 downloadTextFile('generated-users.csv', csv, 'text/csv;charset=utf-8');
               }}
@@ -1850,9 +2867,25 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
           </>
         }
       >
-        <pre className="max-h-72 overflow-auto rounded-xl bg-slate-950 p-3.5 font-mono text-xs text-slate-100">
-          {(generatedUsers ?? []).map((u) => `${u.email} | ${u.password}`).join('\n')}
-        </pre>
+        <div className="space-y-4">
+          <pre className="max-h-72 overflow-auto rounded-xl bg-slate-950 p-3.5 font-mono text-xs text-slate-100">
+            {(generatedUsers ?? []).map((u) => `${u.email} | ${u.password}`).join('\n')}
+          </pre>
+          {generatedUsers?.length === 1 && generatedUsers[0]?.subscribe_url ? (
+            <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/35 p-4">
+              <UserSubscriptionQrPanel
+                user={{
+                  id: generatedUsers[0].id ?? 0,
+                  email: generatedUsers[0].email,
+                  subscribe_url: generatedUsers[0].subscribe_url,
+                  token: generatedUsers[0].token ?? '',
+                  banned: false,
+                }}
+                variant="compact"
+              />
+            </div>
+          ) : null}
+        </div>
       </Modal>
 
       {/* Broadcast Mail Modal */}
@@ -1861,8 +2894,8 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
         onClose={() => setBroadcastOpen(false)}
         title={t('users.broadcastTitle')}
         description={
-          filters.length > 0
-            ? t('users.broadcastFilteredDesc', { count: filters.length })
+          effectiveFilters.length > 0
+            ? t('users.broadcastFilteredDesc', { count: effectiveFilters.length })
             : t('users.broadcastAllDesc')
         }
         size="md"
@@ -1874,14 +2907,18 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             <Button
               loading={broadcastMut.isPending}
               onClick={() => {
-                if (!broadcastSubject.trim() || !broadcastContent.trim()) {
-                  toast.error(t('users.mailRequired'));
+                const errs: Record<string, string> = {};
+                if (!broadcastSubject.trim()) errs.subject = t('users.mailRequired');
+                if (!broadcastContent.trim()) errs.content = t('users.mailRequired');
+                if (Object.keys(errs).length > 0) {
+                  setBroadcastErrors(errs);
                   return;
                 }
+                setBroadcastErrors({});
                 broadcastMut.mutate({
                   subject: broadcastSubject.trim(),
                   content: broadcastContent.trim(),
-                  filter: filters.length > 0 ? filters : undefined,
+                  filter: effectiveFilters.length > 0 ? effectiveFilters : undefined,
                 });
               }}
             >
@@ -1895,14 +2932,22 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             label={t('users.mailSubject')}
             required
             value={broadcastSubject}
-            onChange={(e) => setBroadcastSubject(e.target.value)}
+            error={broadcastErrors.subject}
+            onChange={(e) => {
+              setBroadcastSubject(e.target.value);
+              setBroadcastErrors((prev) => ({ ...prev, subject: '' }));
+            }}
           />
           <Textarea
             label={t('users.mailContent')}
             required
             rows={6}
             value={broadcastContent}
-            onChange={(e) => setBroadcastContent(e.target.value)}
+            error={broadcastErrors.content}
+            onChange={(e) => {
+              setBroadcastContent(e.target.value);
+              setBroadcastErrors((prev) => ({ ...prev, content: '' }));
+            }}
           />
         </div>
       </Modal>
@@ -2019,9 +3064,14 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
                 onClick={() => {
                   const target = actionMenu.user;
                   setActionMenu(null);
+                  const firstPlan = plansQuery.data?.[0];
                   setAssignUser(target);
-                  setAssignPlanId(plansQuery.data?.[0] ? String(plansQuery.data[0].id) : '');
-                  setAssignAmount('');
+                  setAssignPlanId(firstPlan ? String(firstPlan.id) : '');
+                  const defaultPrice = firstPlan?.prices?.[assignPeriod];
+                  setAssignAmount(
+                    typeof defaultPrice === 'number' ? centsToMajorInput(defaultPrice) : '',
+                  );
+                  setAssignError('');
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
               >

@@ -43,6 +43,7 @@ func NewConsoleUsersHandler(cfg *config.Config, db *gorm.DB, services *service.C
 func (h *ConsoleUsersHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	// Users (single-param dispatch avoids static-vs-param conflicts on /users/*)
 	rg.GET("/users", h.ListUsers)
+	rg.POST("/users", h.CreateUser)
 	rg.GET("/users/:id", h.GetUserOrResetLogs)
 	rg.PUT("/users/:id", h.UpdateUser)
 	rg.DELETE("/users/:id", h.DeleteUser)
@@ -118,13 +119,42 @@ func (h *ConsoleUsersHandler) GetUserOrResetLogs(c *gin.Context) {
 	resp.OK(c, hydrated[0])
 }
 
+func (h *ConsoleUsersHandler) CreateUser(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
+	var body service.AdminCreateUserInput
+	if !bindJSON(c, &body, "Invalid user create payload") {
+		return
+	}
+	ctx := c.Request.Context()
+	created, genPass, err := h.services.User.CreateSingleUser(ctx, body)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	dto := h.hydrateConsoleUsers(ctx, c, []model.User{*created})[0]
+	if genPass != "" {
+		dto["initial_password"] = genPass
+	}
+	resp.OK(c, dto)
+}
+
 func (h *ConsoleUsersHandler) UpdateUser(c *gin.Context) {
+	actor, ok := requireAdminActor(c)
+	if !ok {
+		return
+	}
 	id, ok := parseIDParam(c, "id")
 	if !ok {
 		return
 	}
 	raw, err := c.GetRawData()
 	if err != nil {
+		if middleware.IsMaxBytesError(err) {
+			resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Request payload too large")
+			return
+		}
 		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid user update payload")
 		return
 	}
@@ -144,6 +174,16 @@ func (h *ConsoleUsersHandler) UpdateUser(c *gin.Context) {
 	}
 
 	in := body.AdminUserUpdateInput
+	if id == actor.ID {
+		if in.IsAdmin != nil && !*in.IsAdmin {
+			resp.Conflict(c, "Cannot revoke your own administrator privileges")
+			return
+		}
+		if in.Banned != nil && *in.Banned {
+			resp.Conflict(c, "Cannot ban your own administrator account")
+			return
+		}
+	}
 	if isExplicitJSONNull(rawMap, "plan_id") {
 		in.ClearPlan = true
 		in.PlanID = nil
@@ -180,11 +220,15 @@ func (h *ConsoleUsersHandler) UpdateUser(c *gin.Context) {
 }
 
 func (h *ConsoleUsersHandler) DeleteUser(c *gin.Context) {
+	actor, ok := requireAdminActor(c)
+	if !ok {
+		return
+	}
 	id, ok := parseIDParam(c, "id")
 	if !ok {
 		return
 	}
-	if id == middleware.UserID(c) {
+	if id == actor.ID {
 		resp.Conflict(c, "Cannot delete your own administrator account")
 		return
 	}
@@ -196,24 +240,30 @@ func (h *ConsoleUsersHandler) DeleteUser(c *gin.Context) {
 }
 
 func (h *ConsoleUsersHandler) DispatchUserBatchPost(c *gin.Context) {
+	actor, ok := requireAdminActor(c)
+	if !ok {
+		return
+	}
 	op := strings.TrimSpace(c.Param("id"))
 	ctx := c.Request.Context()
 
 	switch op {
 	case "generate":
 		var body struct {
-			EmailPrefix   string `json:"email_prefix"`
-			EmailDomain   string `json:"email_domain"`
-			EmailSuffix   string `json:"email_suffix"`
-			Password      string `json:"password"`
-			ExpiredAt     *int64 `json:"expired_at"`
-			PlanID        *int64 `json:"plan_id"`
-			GenerateCount int    `json:"generate_count"`
-			Count         int    `json:"count"`
-			Remarks       string `json:"remarks"`
+			Email          string `json:"email"`
+			EmailPrefix    string `json:"email_prefix"`
+			EmailDomain    string `json:"email_domain"`
+			EmailSuffix    string `json:"email_suffix"`
+			Password       string `json:"password"`
+			ExpiredAt      *int64 `json:"expired_at"`
+			PlanID         *int64 `json:"plan_id"`
+			TransferEnable *int64 `json:"transfer_enable"`
+			Balance        *int64 `json:"balance"`
+			GenerateCount  int    `json:"generate_count"`
+			Count          int    `json:"count"`
+			Remarks        string `json:"remarks"`
 		}
-		if err := c.ShouldBindJSON(&body); err != nil {
-			resp.BadRequest(c, resp.CodeInvalidInput, "Invalid user generate payload")
+		if !bindJSON(c, &body, "Invalid user generate payload") {
 			return
 		}
 		suffix := strings.TrimSpace(body.EmailDomain)
@@ -228,17 +278,25 @@ func (h *ConsoleUsersHandler) DispatchUserBatchPost(c *gin.Context) {
 			cnt = 1
 		}
 		users, err := h.services.User.BatchGenerate(ctx, service.BatchGenerateInput{
-			EmailPrefix: body.EmailPrefix,
-			EmailSuffix: suffix,
-			Password:    body.Password,
-			Count:       cnt,
-			PlanID:      body.PlanID,
-			ExpiredAt:   body.ExpiredAt,
-			Remarks:     body.Remarks,
+			Email:          body.Email,
+			EmailPrefix:    body.EmailPrefix,
+			EmailSuffix:    suffix,
+			Password:       body.Password,
+			Count:          cnt,
+			PlanID:         body.PlanID,
+			ExpiredAt:      body.ExpiredAt,
+			TransferEnable: body.TransferEnable,
+			Balance:        body.Balance,
+			Remarks:        body.Remarks,
 		})
 		if err != nil {
 			writeErr(c, err)
 			return
+		}
+		for i := range users {
+			if !strings.HasPrefix(users[i].SubscribeURL, "http://") && !strings.HasPrefix(users[i].SubscribeURL, "https://") {
+				users[i].SubscribeURL = resolveSubscribeURL(ctx, h.services.Setting, h.cfg, c, users[i].Token)
+			}
 		}
 		resp.OK(c, gin.H{"users": users})
 
@@ -249,7 +307,10 @@ func (h *ConsoleUsersHandler) DispatchUserBatchPost(c *gin.Context) {
 			Q      string                `json:"q"`
 			Sort   string                `json:"sort"`
 		}
-		_ = c.ShouldBindJSON(&body)
+		if err := c.ShouldBindJSON(&body); err != nil && middleware.IsMaxBytesError(err) {
+			resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Request payload too large")
+			return
+		}
 		var params *database.PageParams
 		if len(body.Filter) > 0 || body.Q != "" || body.Sort != "" {
 			params = &database.PageParams{
@@ -273,8 +334,7 @@ func (h *ConsoleUsersHandler) DispatchUserBatchPost(c *gin.Context) {
 			IDs     []int64               `json:"ids"`
 			Filter  []database.FilterRule `json:"filter"`
 		}
-		if err := c.ShouldBindJSON(&body); err != nil {
-			resp.BadRequest(c, resp.CodeInvalidInput, "Invalid broadcast payload")
+		if !bindJSON(c, &body, "Invalid broadcast payload") {
 			return
 		}
 		var params *database.PageParams
@@ -294,13 +354,20 @@ func (h *ConsoleUsersHandler) DispatchUserBatchPost(c *gin.Context) {
 			Filter []database.FilterRule `json:"filter"`
 			Banned *bool                 `json:"banned"`
 		}
-		if err := c.ShouldBindJSON(&body); err != nil {
-			resp.BadRequest(c, resp.CodeInvalidInput, "Invalid batch-ban payload")
+		if !bindJSON(c, &body, "Invalid batch-ban payload") {
 			return
 		}
 		banned := true
 		if body.Banned != nil {
 			banned = *body.Banned
+		}
+		if banned {
+			for _, targetID := range body.IDs {
+				if targetID == actor.ID {
+					resp.Conflict(c, "Cannot ban your own administrator account")
+					return
+				}
+			}
 		}
 		var params *database.PageParams
 		if len(body.Filter) > 0 {
@@ -319,6 +386,9 @@ func (h *ConsoleUsersHandler) DispatchUserBatchPost(c *gin.Context) {
 }
 
 func (h *ConsoleUsersHandler) DispatchUserActionPost(c *gin.Context) {
+	if _, ok := requireAdminActor(c); !ok {
+		return
+	}
 	id, ok := parseIDParam(c, "id")
 	if !ok {
 		return
@@ -348,7 +418,10 @@ func (h *ConsoleUsersHandler) DispatchUserActionPost(c *gin.Context) {
 		var body struct {
 			Redirect string `json:"redirect"`
 		}
-		_ = c.ShouldBindJSON(&body)
+		if err := c.ShouldBindJSON(&body); err != nil && middleware.IsMaxBytesError(err) {
+			resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Request payload too large")
+			return
+		}
 		res, err := h.services.User.Impersonate(ctx, id, body.Redirect, resolvePanelOrigin(ctx, h.services.Setting, c))
 		if err != nil {
 			writeErr(c, err)
@@ -363,7 +436,10 @@ func (h *ConsoleUsersHandler) DispatchUserActionPost(c *gin.Context) {
 		var body struct {
 			Reason string `json:"reason"`
 		}
-		_ = c.ShouldBindJSON(&body)
+		if err := c.ShouldBindJSON(&body); err != nil && middleware.IsMaxBytesError(err) {
+			resp.Error(c, http.StatusRequestEntityTooLarge, resp.CodeInvalidInput, "Request payload too large")
+			return
+		}
 		if _, err := h.services.TrafficReset.ManualResetUser(ctx, id, middleware.UserID(c), body.Reason); err != nil {
 			writeErr(c, err)
 			return

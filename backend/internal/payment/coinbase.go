@@ -152,6 +152,12 @@ func (d *CoinbaseDriver) VerifyNotify(_ context.Context, cfg map[string]any, req
 					OutTradeNo string `json:"out_trade_no"`
 					TradeNo    string `json:"trade_no"`
 				} `json:"metadata"`
+				Pricing struct {
+					Local struct {
+						Amount   string `json:"amount"`
+						Currency string `json:"currency"`
+					} `json:"local"`
+				} `json:"pricing"`
 			} `json:"data"`
 		} `json:"event"`
 	}
@@ -183,12 +189,18 @@ func (d *CoinbaseDriver) VerifyNotify(_ context.Context, cfg map[string]any, req
 	if tradeNo == "" {
 		return nil, fmt.Errorf("%w: missing trade_no in charge:confirmed metadata", ErrInvalidNotify)
 	}
+	paidCents, ok := parseMajorAmountToCents(payload.Event.Data.Pricing.Local.Amount)
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid local pricing amount %q", ErrInvalidNotify, payload.Event.Data.Pricing.Local.Amount)
+	}
 
 	return &NotifyResult{
-		TradeNo:        tradeNo,
-		CallbackNo:     callbackNo,
-		Pending:        false,
-		AckBody:        "success",
-		AckContentType: "text/plain",
+		TradeNo:         tradeNo,
+		CallbackNo:      callbackNo,
+		PaidAmountCents: paidCents,
+		Currency:        strings.ToUpper(strings.TrimSpace(payload.Event.Data.Pricing.Local.Currency)),
+		Pending:         false,
+		AckBody:         "success",
+		AckContentType:  "text/plain",
 	}, nil
 }

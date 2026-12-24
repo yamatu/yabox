@@ -108,15 +108,34 @@ type AdminUserUpdateInput struct {
 	ClearTelegramID   bool    `json:"clear_telegram_id,omitempty"`
 }
 
+// AdminCreateUserInput carries parameters for single-user creation from the Operator Console.
+type AdminCreateUserInput struct {
+	Email          string  `json:"email"`
+	Password       string  `json:"password,omitempty"`
+	PlanID         *int64  `json:"plan_id,omitempty"`
+	GroupID        *int64  `json:"group_id,omitempty"`
+	TransferEnable *int64  `json:"transfer_enable,omitempty"` // bytes
+	ExpiredAt      *int64  `json:"expired_at,omitempty"`
+	Balance        *int64  `json:"balance,omitempty"` // cents
+	SpeedLimit     *int    `json:"speed_limit,omitempty"`
+	DeviceLimit    *int    `json:"device_limit,omitempty"`
+	Remarks        *string `json:"remarks,omitempty"`
+	IsAdmin        bool    `json:"is_admin,omitempty"`
+	IsStaff        bool    `json:"is_staff,omitempty"`
+}
+
 // BatchGenerateInput holds parameters for Admin batch user generation.
 type BatchGenerateInput struct {
-	EmailPrefix   string `json:"email_prefix"`
-	EmailSuffix   string `json:"email_suffix"`
-	Password      string `json:"password"`
-	Count         int    `json:"count"`
-	PlanID        *int64 `json:"plan_id"`
-	ExpiredAt     *int64 `json:"expired_at"`
-	Remarks       string `json:"remarks"`
+	Email          string `json:"email,omitempty"` // optional direct email when count == 1
+	EmailPrefix    string `json:"email_prefix"`
+	EmailSuffix    string `json:"email_suffix"`
+	Password       string `json:"password"`
+	Count          int    `json:"count"`
+	PlanID         *int64 `json:"plan_id"`
+	ExpiredAt      *int64 `json:"expired_at"`
+	TransferEnable *int64 `json:"transfer_enable,omitempty"` // optional override in bytes
+	Balance        *int64 `json:"balance,omitempty"`         // optional initial balance in cents
+	Remarks        string `json:"remarks"`
 }
 
 // GeneratedUserDTO holds newly generated user details returned to admin / CSV.
@@ -230,13 +249,15 @@ func (s *UserService) GetSummary(ctx context.Context, userID int64) (*UserSummar
 }
 
 // AdminUpdate updates a user with strict partial semantics (preserving invite_user_id unless explicitly changed),
-// revoking sessions on ban, recalculating next_reset_at on plan/expiry changes, and notifying nodes.
+// revoking sessions on ban, password change, or privilege demotion, recalculating next_reset_at on plan/expiry changes, and notifying nodes.
 func (s *UserService) AdminUpdate(ctx context.Context, id int64, input AdminUserUpdateInput) (*model.User, error) {
 	var (
-		updated       model.User
-		oldGroupID    *int64
-		notifyNode    bool
-		becameBanned  bool
+		updated         model.User
+		oldGroupID      *int64
+		notifyNode      bool
+		becameBanned    bool
+		passwordChanged bool
+		demoted         bool
 	)
 	if s.settings != nil {
 		_, _ = s.settings.All(ctx)
@@ -250,6 +271,8 @@ func (s *UserService) AdminUpdate(ctx context.Context, id int64, input AdminUser
 			}
 			return err
 		}
+		wasAdmin := user.IsAdmin
+		wasStaff := user.IsStaff
 		if user.GroupID != nil {
 			g := *user.GroupID
 			oldGroupID = &g
@@ -285,6 +308,7 @@ func (s *UserService) AdminUpdate(ctx context.Context, id int64, input AdminUser
 			user.Password = h
 			user.PasswordAlgo = nil
 			user.PasswordSalt = nil
+			passwordChanged = true
 		}
 
 		if input.Balance != nil {
@@ -303,14 +327,23 @@ func (s *UserService) AdminUpdate(ctx context.Context, id int64, input AdminUser
 			user.CommissionRate = input.CommissionRate
 		}
 		if input.TransferEnable != nil {
+			if *input.TransferEnable < 0 {
+				return ErrValidation("Invalid traffic quota", map[string]string{"transfer_enable": "must be >= 0"})
+			}
 			user.TransferEnable = *input.TransferEnable
 			notifyNode = true
 		}
 		if input.U != nil {
+			if *input.U < 0 {
+				return ErrValidation("Invalid upload counter", map[string]string{"u": "must be >= 0"})
+			}
 			user.U = *input.U
 			notifyNode = true
 		}
 		if input.D != nil {
+			if *input.D < 0 {
+				return ErrValidation("Invalid download counter", map[string]string{"d": "must be >= 0"})
+			}
 			user.D = *input.D
 			notifyNode = true
 		}
@@ -328,6 +361,9 @@ func (s *UserService) AdminUpdate(ctx context.Context, id int64, input AdminUser
 		}
 		if input.IsStaff != nil {
 			user.IsStaff = *input.IsStaff
+		}
+		if (wasAdmin && !user.IsAdmin) || (wasStaff && !user.IsStaff) {
+			demoted = true
 		}
 		if input.GroupID != nil {
 			user.GroupID = input.GroupID
@@ -420,7 +456,8 @@ func (s *UserService) AdminUpdate(ctx context.Context, id int64, input AdminUser
 			return err
 		}
 
-		if becameBanned {
+		// Revoke ALL active sessions when a user is banned, has their password reset by admin, or loses admin/staff role.
+		if becameBanned || passwordChanged || demoted {
 			if err := tx.Where("tokenable_type = ? AND tokenable_id = ?", model.TokenableTypeUser, user.ID).
 				Delete(&model.PersonalAccessToken{}).Error; err != nil {
 				return err
@@ -605,6 +642,129 @@ func (s *UserService) RotateCredentials(ctx context.Context, userID int64) (*Cre
 	}, nil
 }
 
+// CreateSingleUser cleanly creates one user from Operator Console with optional plan, quota,
+// balance, expiry, and auto-generated strong password (returned as generatedPassword when auto-generated).
+func (s *UserService) CreateSingleUser(ctx context.Context, input AdminCreateUserInput) (*model.User, string, error) {
+	normEmail, err := crypto.NormalizeEmail(input.Email)
+	if err != nil || len(normEmail) > 64 {
+		return nil, "", ErrValidation("Invalid email address", map[string]string{"email": "invalid email format"})
+	}
+
+	rawPass := input.Password
+	generatedPass := ""
+	if rawPass == "" {
+		gen, err := crypto.GenerateRandomCode(12, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789")
+		if err != nil {
+			return nil, "", err
+		}
+		rawPass = gen
+		generatedPass = gen
+	} else if len(rawPass) < 8 || len(rawPass) > 72 {
+		return nil, "", ErrValidation("Invalid password", map[string]string{"password": "must be between 8 and 72 characters"})
+	}
+
+	if input.TransferEnable != nil && *input.TransferEnable < 0 {
+		return nil, "", ErrValidation("Invalid traffic quota", map[string]string{"transfer_enable": "must be >= 0"})
+	}
+	if input.SpeedLimit != nil && *input.SpeedLimit < 0 {
+		return nil, "", ErrValidation("Invalid speed limit", map[string]string{"speed_limit": "must be >= 0"})
+	}
+	if input.DeviceLimit != nil && *input.DeviceLimit < 0 {
+		return nil, "", ErrValidation("Invalid device limit", map[string]string{"device_limit": "must be >= 0"})
+	}
+
+	var plan *model.Plan
+	if input.PlanID != nil && *input.PlanID > 0 {
+		var p model.Plan
+		if err := s.db.WithContext(ctx).First(&p, *input.PlanID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, "", ErrNotFound("Plan not found")
+			}
+			return nil, "", err
+		}
+		plan = &p
+	}
+
+	hashed, err := crypto.HashPassword(rawPass)
+	if err != nil {
+		return nil, "", ErrInvalidInput(err.Error())
+	}
+	subTok, err := crypto.GenerateSubToken()
+	if err != nil {
+		return nil, "", err
+	}
+
+	now := time.Now().UTC()
+	if s.settings != nil {
+		_, _ = s.settings.All(ctx)
+	}
+
+	var created model.User
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var dup int64
+		if err := tx.Model(&model.User{}).Where("email = ?", normEmail).Count(&dup).Error; err != nil {
+			return err
+		}
+		if dup > 0 {
+			return ErrConflict("Email address is already registered")
+		}
+
+		u := model.User{
+			Email:         normEmail,
+			Password:      hashed,
+			UUID:          crypto.GenerateUUID(),
+			Token:         subTok,
+			RemindExpire:  s.settings.GetBool(ctx, "default_remind_expire", true),
+			RemindTraffic: s.settings.GetBool(ctx, "default_remind_traffic", true),
+			ExpiredAt:     input.ExpiredAt,
+			IsAdmin:       input.IsAdmin,
+			IsStaff:       input.IsStaff,
+		}
+		if input.Remarks != nil && strings.TrimSpace(*input.Remarks) != "" {
+			r := strings.TrimSpace(*input.Remarks)
+			u.Remarks = &r
+		}
+		if plan != nil {
+			u.PlanID = &plan.ID
+			u.GroupID = plan.GroupID
+			u.TransferEnable = plan.TransferEnableBytes()
+			u.SpeedLimit = plan.SpeedLimit
+			u.DeviceLimit = plan.DeviceLimit
+		}
+		if input.GroupID != nil {
+			u.GroupID = input.GroupID
+		}
+		if input.TransferEnable != nil {
+			u.TransferEnable = *input.TransferEnable
+		}
+		if input.Balance != nil {
+			u.Balance = *input.Balance
+		}
+		if input.SpeedLimit != nil {
+			u.SpeedLimit = input.SpeedLimit
+		}
+		if input.DeviceLimit != nil {
+			u.DeviceLimit = input.DeviceLimit
+		}
+		if plan != nil && s.trafficReset != nil {
+			u.NextResetAt = s.trafficReset.CalcNextResetAt(ctx, &u, plan, now)
+		}
+		if err := tx.Create(&u).Error; err != nil {
+			return err
+		}
+		created = u
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+
+	if created.PlanID != nil || created.TransferEnable > 0 {
+		s.nodeSync.NotifyUserDelta(ctx, created.ID, "add", nil)
+	}
+	return &created, generatedPass, nil
+}
+
 // BatchGenerate creates 1..500 users in a single batch and returns their credentials.
 func (s *UserService) BatchGenerate(ctx context.Context, input BatchGenerateInput) ([]GeneratedUserDTO, error) {
 	count := input.Count
@@ -614,8 +774,12 @@ func (s *UserService) BatchGenerate(ctx context.Context, input BatchGenerateInpu
 	if count > 500 {
 		return nil, ErrInvalidInput("count must be between 1 and 500")
 	}
+	if input.TransferEnable != nil && *input.TransferEnable < 0 {
+		return nil, ErrValidation("Invalid traffic quota", map[string]string{"transfer_enable": "must be >= 0"})
+	}
+	directEmail := strings.TrimSpace(input.Email)
 	suffix := strings.TrimSpace(strings.TrimPrefix(input.EmailSuffix, "@"))
-	if suffix == "" {
+	if !(count == 1 && directEmail != "") && suffix == "" {
 		return nil, ErrInvalidInput("email_suffix is required")
 	}
 
@@ -641,26 +805,46 @@ func (s *UserService) BatchGenerate(ctx context.Context, input BatchGenerateInpu
 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for i := 0; i < count; i++ {
-			local := strings.TrimSpace(input.EmailPrefix)
-			if count > 1 || local == "" {
-				randPart, err := crypto.RandomHex(4)
-				if err != nil {
-					return err
+			var candidateEmail string
+			if count == 1 && directEmail != "" {
+				candidateEmail = directEmail
+			} else {
+				local := strings.TrimSpace(input.EmailPrefix)
+				if count > 1 || local == "" {
+					randPart, err := crypto.RandomHex(4)
+					if err != nil {
+						return err
+					}
+					if local == "" {
+						local = randPart
+					} else {
+						local = local + "_" + randPart
+					}
 				}
-				if local == "" {
-					local = randPart
-				} else {
-					local = local + "_" + randPart
-				}
+				candidateEmail = local + "@" + suffix
 			}
-			normEmail, err := crypto.NormalizeEmail(local + "@" + suffix)
-			if err != nil {
-				return ErrInvalidInput("Generated email is invalid: " + err.Error())
+			normEmail, err := crypto.NormalizeEmail(candidateEmail)
+			if err != nil || len(normEmail) > 64 {
+				return ErrInvalidInput("Generated email is invalid")
+			}
+
+			var dup int64
+			if err := tx.Model(&model.User{}).Where("email = ?", normEmail).Count(&dup).Error; err != nil {
+				return err
+			}
+			if dup > 0 {
+				return ErrConflict("Email address is already registered")
 			}
 
 			rawPass := input.Password
 			if rawPass == "" {
-				rawPass = normEmail
+				gen, err := crypto.GenerateRandomCode(12, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789")
+				if err != nil {
+					return err
+				}
+				rawPass = gen
+			} else if len(rawPass) < 8 || len(rawPass) > 72 {
+				return ErrValidation("Invalid password", map[string]string{"password": "must be between 8 and 72 characters"})
 			}
 			hashed, err := crypto.HashPassword(rawPass)
 			if err != nil {
@@ -691,6 +875,12 @@ func (s *UserService) BatchGenerate(ctx context.Context, input BatchGenerateInpu
 					u.NextResetAt = s.trafficReset.CalcNextResetAt(ctx, &u, plan, now)
 				}
 			}
+			if input.TransferEnable != nil {
+				u.TransferEnable = *input.TransferEnable
+			}
+			if input.Balance != nil {
+				u.Balance = *input.Balance
+			}
 			if err := tx.Create(&u).Error; err != nil {
 				return err
 			}
@@ -710,7 +900,7 @@ func (s *UserService) BatchGenerate(ctx context.Context, input BatchGenerateInpu
 		return nil, err
 	}
 
-	if plan != nil {
+	if plan != nil || (input.TransferEnable != nil && *input.TransferEnable > 0) {
 		for _, g := range out {
 			s.nodeSync.NotifyUserDelta(ctx, g.ID, "add", nil)
 		}
@@ -778,47 +968,65 @@ func (s *UserService) BatchSendMail(ctx context.Context, subject, content string
 }
 
 // AdjustBalanceTx atomically adds deltaCents to user.Balance inside tx (rejecting negative balance on debit).
+// Uses an atomic conditional SQL update so concurrent debits cannot double-spend even on SQLite.
 func (s *UserService) AdjustBalanceTx(ctx context.Context, tx *gorm.DB, userID int64, deltaCents int64) (int64, error) {
-	var user model.User
-	if err := lockForUpdate(tx.WithContext(ctx)).First(&user, userID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	q := tx.WithContext(ctx).Model(&model.User{}).Where("id = ?", userID)
+	if deltaCents < 0 {
+		q = q.Where("balance + ? >= 0", deltaCents)
+	}
+	res := q.Updates(map[string]any{
+		"balance":    gorm.Expr("balance + ?", deltaCents),
+		"updated_at": time.Now().Unix(),
+	})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	if res.RowsAffected == 0 {
+		var cnt int64
+		if err := tx.WithContext(ctx).Model(&model.User{}).Where("id = ?", userID).Count(&cnt).Error; err != nil {
+			return 0, err
+		}
+		if cnt == 0 {
 			return 0, ErrNotFound("User not found")
 		}
-		return 0, err
-	}
-	next := user.Balance + deltaCents
-	if deltaCents < 0 && next < 0 {
 		return 0, ErrInsufficientBalance("Insufficient account balance")
 	}
-	if err := tx.WithContext(ctx).Model(&model.User{}).Where("id = ?", userID).Updates(map[string]any{
-		"balance":    next,
-		"updated_at": time.Now().Unix(),
-	}).Error; err != nil {
+	var user model.User
+	if err := tx.WithContext(ctx).Select("balance").First(&user, userID).Error; err != nil {
 		return 0, err
 	}
-	return next, nil
+	return user.Balance, nil
 }
 
 // AdjustCommissionBalanceTx atomically adds deltaCents to user.CommissionBalance inside tx.
+// Uses an atomic conditional SQL update so concurrent debits cannot double-spend even on SQLite.
 func (s *UserService) AdjustCommissionBalanceTx(ctx context.Context, tx *gorm.DB, userID int64, deltaCents int64) (int64, error) {
-	var user model.User
-	if err := lockForUpdate(tx.WithContext(ctx)).First(&user, userID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	q := tx.WithContext(ctx).Model(&model.User{}).Where("id = ?", userID)
+	if deltaCents < 0 {
+		q = q.Where("commission_balance + ? >= 0", deltaCents)
+	}
+	res := q.Updates(map[string]any{
+		"commission_balance": gorm.Expr("commission_balance + ?", deltaCents),
+		"updated_at":         time.Now().Unix(),
+	})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	if res.RowsAffected == 0 {
+		var cnt int64
+		if err := tx.WithContext(ctx).Model(&model.User{}).Where("id = ?", userID).Count(&cnt).Error; err != nil {
+			return 0, err
+		}
+		if cnt == 0 {
 			return 0, ErrNotFound("User not found")
 		}
-		return 0, err
-	}
-	next := user.CommissionBalance + deltaCents
-	if deltaCents < 0 && next < 0 {
 		return 0, ErrInsufficientBalance("Insufficient commission balance")
 	}
-	if err := tx.WithContext(ctx).Model(&model.User{}).Where("id = ?", userID).Updates(map[string]any{
-		"commission_balance": next,
-		"updated_at":         time.Now().Unix(),
-	}).Error; err != nil {
+	var user model.User
+	if err := tx.WithContext(ctx).Select("commission_balance").First(&user, userID).Error; err != nil {
 		return 0, err
 	}
-	return next, nil
+	return user.CommissionBalance, nil
 }
 
 // Impersonate creates a 60s quick-login handoff URL for targetUserID (admin action).

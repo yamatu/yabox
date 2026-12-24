@@ -13,7 +13,9 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   Gauge,
+  Globe,
   MessageSquare,
   QrCode,
   RefreshCw,
@@ -55,9 +57,11 @@ import {
   formatDate,
   formatDateTime,
 } from '@/components/ui';
+import { sanitizeSafeUrl } from '@/features/auth/redirect';
 import type { BulletinDTO } from '@/types/portal';
 
 type ClientOS = 'windows' | 'macos' | 'ios' | 'android' | 'unknown';
+type QuickClientTab = 'clash' | 'shadowrocket' | 'singbox' | 'v2rayn' | 'universal';
 
 interface ClientImporter {
   id: string;
@@ -115,6 +119,13 @@ const CLIENT_IMPORTERS: ClientImporter[] = [
       `sing-box://import-remote-profile?url=${encodeURIComponent(raw)}#${encodeURIComponent(title)}`,
   },
   {
+    id: 'v2rayn',
+    name: 'V2rayN',
+    os: ['windows', 'macos'],
+    buildUrl: (raw, title) =>
+      `v2rayn://install-sub?url=${encodeURIComponent(raw)}&name=${encodeURIComponent(title)}`,
+  },
+  {
     id: 'surge',
     name: 'Surge',
     os: ['ios', 'macos'],
@@ -150,13 +161,6 @@ const CLIENT_IMPORTERS: ClientImporter[] = [
     buildUrl: (raw, title) =>
       `surfboard:///install-config?url=${encodeURIComponent(raw)}&name=${encodeURIComponent(title)}`,
   },
-  {
-    id: 'v2rayn',
-    name: 'V2rayN',
-    os: ['windows', 'macos'],
-    buildUrl: (raw, title) =>
-      `v2rayn://install-sub?url=${encodeURIComponent(raw)}&name=${encodeURIComponent(title)}`,
-  },
 ];
 
 export function DashboardPage() {
@@ -169,6 +173,10 @@ export function DashboardPage() {
   const brandName = bootstrap?.brand?.name || t('common.portal');
   const currencySymbol = bootstrap?.brand?.currency_symbol || '$';
 
+  const clientOS = useMemo(() => detectClientOS(), []);
+  const [selectedClientTab, setSelectedClientTab] = useState<QuickClientTab>(() =>
+    clientOS === 'ios' ? 'shadowrocket' : 'clash',
+  );
   const [slideIndex, setSlideIndex] = useState(0);
   const [activeNotice, setActiveNotice] = useState<BulletinDTO | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -178,8 +186,6 @@ export function DashboardPage() {
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [creatingResetOrder, setCreatingResetOrder] = useState(false);
   const popupShownRef = useRef(false);
-
-  const clientOS = useMemo(() => detectClientOS(), []);
 
   const accessQuery = useQuery({
     queryKey: ['portal', 'access'],
@@ -242,12 +248,25 @@ export function DashboardPage() {
     return matched.length > 0 ? matched : CLIENT_IMPORTERS;
   }, [showAllClients, clientOS]);
 
+  const quickClientTabs: Array<{ id: QuickClientTab; label: string }> = [
+    { id: 'clash', label: 'Clash / Mihomo' },
+    { id: 'shadowrocket', label: 'Shadowrocket' },
+    { id: 'singbox', label: 'Sing-box' },
+    { id: 'v2rayn', label: 'V2rayN' },
+    { id: 'universal', label: t('dashboard.clientUniversal') },
+  ];
+
+  const activeImporter = useMemo(
+    () => CLIENT_IMPORTERS.find((c) => c.id === selectedClientTab) ?? null,
+    [selectedClientTab],
+  );
+
   const handleCopyUrl = async (url: string) => {
     const ok = await copyToClipboard(url);
     if (ok) {
       setCopiedUrl(true);
       toast.success(t('common.copied'));
-      setTimeout(() => setCopiedUrl(false), 1800);
+      setTimeout(() => setCopiedUrl(false), 2000);
     }
   };
 
@@ -274,7 +293,10 @@ export function DashboardPage() {
     return <PageLoader label={t('common.loading')} />;
   }
 
-  const currentBulletin = bulletins[slideIndex % Math.max(1, bulletins.length)];
+  const activeSlideIndex = bulletins.length > 0 ? slideIndex % bulletins.length : 0;
+  const currentBulletin = bulletins[activeSlideIndex];
+  const safeBulletinImg = sanitizeSafeUrl(currentBulletin?.img_url);
+
   const usageBarClass =
     usagePct >= 95
       ? 'bg-rose-500'
@@ -292,7 +314,7 @@ export function DashboardPage() {
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-muted)]">{t('dashboard.subtitle')}</p>
         </div>
-        {access?.subscribe_url ? (
+        {access?.plan && access?.subscribe_url ? (
           <Button
             variant="primary"
             onClick={() => setImportModalOpen(true)}
@@ -300,7 +322,13 @@ export function DashboardPage() {
           >
             {t('dashboard.quickSubscribe')}
           </Button>
-        ) : null}
+        ) : (
+          <Link to="/plans">
+            <Button variant="primary" rightIcon={<ArrowRight className="h-4 w-4" />}>
+              {t('dashboard.buyPlanCta')}
+            </Button>
+          </Link>
+        )}
       </div>
 
       {/* Conditional Alert Banners */}
@@ -374,51 +402,49 @@ export function DashboardPage() {
 
       {/* Main Grid: Hero Subscription + Announcements */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Flat Hero Subscription Card */}
+        {/* Hero Subscription Card */}
         <Card className="lg:col-span-7">
-          <CardHeader>
-            <div className="space-y-2">
-              <div className="text-xs font-medium text-[var(--ink-muted)]">
-                {t('dashboard.mySubscription')}
-              </div>
-              {access?.plan ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-lg font-semibold tracking-tight text-[var(--ink-primary)]">
-                    {access.plan.name}
-                  </h2>
-                  <Badge variant={isExpired ? 'danger' : 'success'} dot>
-                    {isExpired ? t('common.expired') : t('common.active')}
-                  </Badge>
-                  {access.speed_limit ? (
-                    <Badge variant="neutral">
-                      <Gauge className="h-3 w-3" />
-                      {access.speed_limit} Mbps
+          {access?.plan ? (
+            <>
+              <CardHeader>
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-[var(--ink-muted)]">
+                    {t('dashboard.mySubscription')}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-semibold tracking-tight text-[var(--ink-primary)]">
+                      {access.plan.name}
+                    </h2>
+                    <Badge variant={isExpired ? 'danger' : 'success'} dot>
+                      {isExpired ? t('common.expired') : t('common.active')}
                     </Badge>
-                  ) : null}
-                  {access.device_limit ? (
-                    <Badge variant="neutral">
-                      <Smartphone className="h-3 w-3" />
-                      {t('dashboard.onlineDevices', {
-                        online: access.online_count ?? 0,
-                        limit: access.device_limit,
-                      })}
-                    </Badge>
-                  ) : null}
+                    {access.speed_limit ? (
+                      <Badge variant="neutral">
+                        <Gauge className="h-3 w-3" />
+                        {access.speed_limit} Mbps
+                      </Badge>
+                    ) : null}
+                    {access.device_limit ? (
+                      <Badge variant="neutral">
+                        <Smartphone className="h-3 w-3" />
+                        {t('dashboard.onlineDevices', {
+                          online: access.online_count ?? 0,
+                          limit: access.device_limit,
+                        })}
+                      </Badge>
+                    ) : null}
+                  </div>
                 </div>
-              ) : null}
-            </div>
-            {access?.plan_id ? (
-              <Link to={`/plans/${access.plan_id}`}>
-                <Button size="sm" variant="outline">
-                  {t('dashboard.renewSubscription')}
-                </Button>
-              </Link>
-            ) : null}
-          </CardHeader>
+                {access.plan_id ? (
+                  <Link to={`/plans/${access.plan_id}`}>
+                    <Button size="sm" variant="outline">
+                      {t('dashboard.renewSubscription')}
+                    </Button>
+                  </Link>
+                ) : null}
+              </CardHeader>
 
-          <CardContent>
-            {access?.plan ? (
-              <div className="space-y-5">
+              <CardContent className="space-y-5">
                 {/* Traffic Usage Bar */}
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -434,13 +460,13 @@ export function DashboardPage() {
                       <span>
                         {t('dashboard.remainingTraffic')} {formatBytes(remainingBytes)}
                       </span>
-                      <span className="font-medium text-[var(--ink-primary)]">
+                      <span className="font-semibold text-[var(--ink-primary)]">
                         {Math.round(usagePct)}%
                       </span>
                     </div>
                   </div>
 
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
                     <div
                       className={cn(
                         'h-full rounded-full transition-all duration-500',
@@ -450,7 +476,7 @@ export function DashboardPage() {
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-1 text-xs text-[var(--ink-secondary)]">
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-0.5 text-xs text-[var(--ink-secondary)]">
                     <span className="inline-flex items-center gap-1.5 tabular-nums">
                       <Calendar className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                       {access.expired_at === null
@@ -472,67 +498,203 @@ export function DashboardPage() {
                   </div>
                 </div>
 
-                {/* Streamlined Actions */}
-                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-default)] pt-4">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => setImportModalOpen(true)}
-                    leftIcon={<Download className="h-3.5 w-3.5" />}
-                  >
-                    {t('dashboard.quickSubscribe')}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setQrModalOpen(true)}
-                    leftIcon={<QrCode className="h-3.5 w-3.5" />}
-                  >
-                    {t('dashboard.scanQr')}
-                  </Button>
-                  {access.subscribe_url ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleCopyUrl(access.subscribe_url)}
-                      leftIcon={
-                        copiedUrl ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                {/* Inline Client Selector & Instant Subscribe Panel */}
+                {access.subscribe_url ? (
+                  <div className="space-y-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/45 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div
+                        role="tablist"
+                        aria-label={t('dashboard.quickSubscribe')}
+                        className="flex flex-wrap items-center gap-1"
+                      >
+                        {quickClientTabs.map((tab) => {
+                          const active = selectedClientTab === tab.id;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              onClick={() => setSelectedClientTab(tab.id)}
+                              className={cn(
+                                'rounded-lg px-2.5 py-1 text-xs font-medium transition-all duration-150 cursor-pointer',
+                                active
+                                  ? 'bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-[var(--border-default)]'
+                                  : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-card)]/60 hover:text-[var(--ink-primary)]',
+                              )}
+                            >
+                              {tab.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setImportModalOpen(true)}
+                        className="text-xs font-medium text-[var(--accent-primary)] transition-opacity hover:underline cursor-pointer"
+                      >
+                        {t('dashboard.moreClients')}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeImporter ? (
+                        <a
+                          href={activeImporter.buildUrl(access.subscribe_url, brandName)}
+                          className="inline-flex"
+                        >
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            leftIcon={<Download className="h-3.5 w-3.5" />}
+                          >
+                            {t('dashboard.importToClient', { client: activeImporter.name })}
+                          </Button>
+                        </a>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => void handleCopyUrl(access.subscribe_url)}
+                          leftIcon={
+                            copiedUrl ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-400 dark:text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )
+                          }
+                        >
+                          {copiedUrl ? `${t('common.copiedShort')} ✓` : t('dashboard.copySubUrl')}
+                        </Button>
+                      )}
+
+                      {activeImporter ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void handleCopyUrl(access.subscribe_url)}
+                          leftIcon={
+                            copiedUrl ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )
+                          }
+                        >
+                          {copiedUrl ? `${t('common.copiedShort')} ✓` : t('dashboard.copySubUrl')}
+                        </Button>
+                      ) : null}
+
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setQrModalOpen(true)}
+                        leftIcon={<QrCode className="h-3.5 w-3.5" />}
+                      >
+                        {t('dashboard.scanQr')}
+                      </Button>
+
+                      {hasResetPrice ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setResetConfirmOpen(true)}
+                          leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+                        >
+                          {t('dashboard.resetTraffic')}
+                        </Button>
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-2.5 py-1.5">
+                      <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--ink-secondary)]">
+                        {access.subscribe_url}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyUrl(access.subscribe_url)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+                      >
+                        {copiedUrl ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                            <span className="text-emerald-600 dark:text-emerald-400">
+                              {t('common.copiedShort')} ✓
+                            </span>
+                          </>
                         ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )
-                      }
-                    >
-                      {t('dashboard.copySubUrl')}
-                    </Button>
-                  ) : null}
-                  {hasResetPrice ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setResetConfirmOpen(true)}
-                      leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
-                    >
-                      {t('dashboard.resetTraffic')}
-                    </Button>
-                  ) : null}
+                          <>
+                            <Copy className="h-3 w-3" />
+                            <span>{t('common.copy')}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </CardContent>
+            </>
+          ) : (
+            /* Welcoming First-Visit Onboarding Hero Card when user has NO active subscription */
+            <CardContent className="flex h-full flex-col justify-between gap-6 p-6">
+              <div className="space-y-3">
+                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent-primary)]/25 bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-semibold tracking-tight text-[var(--ink-primary)]">
+                    {t('dashboard.heroWelcomeTitle')}
+                  </h2>
+                  <p className="mt-1 max-w-lg text-sm leading-relaxed text-[var(--ink-secondary)]">
+                    {t('dashboard.heroWelcomeDesc')}
+                  </p>
                 </div>
               </div>
-            ) : (
-              <EmptyState
-                icon={<Sparkles className="h-5 w-5" />}
-                title={t('dashboard.noSubscription')}
-                description={t('dashboard.noSubscriptionDesc')}
-                action={
-                  <Link to="/plans">
-                    <Button variant="primary" rightIcon={<ArrowRight className="h-4 w-4" />}>
-                      {t('dashboard.buySubscription')}
-                    </Button>
-                  </Link>
-                }
-              />
-            )}
-          </CardContent>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {[
+                  { num: '01', label: t('dashboard.heroStep1') },
+                  { num: '02', label: t('dashboard.heroStep2') },
+                  { num: '03', label: t('dashboard.heroStep3') },
+                ].map((step) => (
+                  <div
+                    key={step.num}
+                    className="flex items-center gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/55 px-3 py-2.5"
+                  >
+                    <span className="font-mono text-[11px] font-semibold text-[var(--accent-primary)]">
+                      {step.num}
+                    </span>
+                    <span className="text-xs font-medium text-[var(--ink-primary)]">
+                      {step.label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Link to="/plans">
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    rightIcon={<ArrowRight className="h-4 w-4" />}
+                  >
+                    {t('dashboard.buyPlanCta')}
+                  </Button>
+                </Link>
+                <Link to="/knowledge">
+                  <Button
+                    variant="outline"
+                    size="lg"
+                    leftIcon={<BookOpen className="h-4 w-4" />}
+                  >
+                    {t('dashboard.viewTutorial')}
+                  </Button>
+                </Link>
+              </div>
+            </CardContent>
+          )}
         </Card>
 
         {/* Notice Card */}
@@ -541,6 +703,11 @@ export function DashboardPage() {
             <div className="flex items-center gap-2">
               <Bell className="h-4 w-4 text-[var(--ink-muted)]" />
               <CardTitle>{t('dashboard.notices')}</CardTitle>
+              {bulletins.length > 1 ? (
+                <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
+                  {activeSlideIndex + 1} / {bulletins.length}
+                </span>
+              ) : null}
             </div>
             {bulletins.length > 1 ? (
               <div className="flex items-center gap-1">
@@ -550,7 +717,7 @@ export function DashboardPage() {
                     setSlideIndex((prev) => (prev - 1 + bulletins.length) % bulletins.length)
                   }
                   aria-label={t('dashboard.prevNotice')}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)] cursor-pointer"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
@@ -558,7 +725,7 @@ export function DashboardPage() {
                   type="button"
                   onClick={() => setSlideIndex((prev) => (prev + 1) % bulletins.length)}
                   aria-label={t('dashboard.nextNotice')}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)] cursor-pointer"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
@@ -571,51 +738,66 @@ export function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setActiveNotice(currentBulletin)}
-                className="group relative flex min-h-[164px] w-full flex-col justify-end overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)]/55 p-4 text-left transition-colors hover:border-[var(--border-strong)] cursor-pointer"
+                className="group relative flex min-h-[188px] w-full flex-col justify-between overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/55 p-4 text-left transition-all duration-150 hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-card-hover)] cursor-pointer"
                 style={
-                  currentBulletin.img_url
+                  safeBulletinImg
                     ? {
-                        backgroundImage: `linear-gradient(to top, rgba(9,9,11,0.86), rgba(9,9,11,0.22)), url(${currentBulletin.img_url})`,
+                        backgroundImage: `linear-gradient(to top, rgba(9,9,11,0.9), rgba(9,9,11,0.28)), url("${safeBulletinImg}")`,
                         backgroundSize: 'cover',
                         backgroundPosition: 'center',
                       }
                     : undefined
                 }
               >
-                <div className="relative z-10 space-y-2">
-                  {(currentBulletin.tags ?? []).length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {currentBulletin.tags.map((tag) => (
-                        <Badge
-                          key={tag}
-                          variant={currentBulletin.img_url ? 'neutral' : 'primary'}
-                          size="sm"
-                        >
-                          {tag}
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : null}
+                <div className="relative z-10 flex flex-wrap gap-1.5">
+                  {(currentBulletin.tags ?? []).map((tag) => (
+                    <Badge
+                      key={tag}
+                      variant={safeBulletinImg ? 'neutral' : 'primary'}
+                      size="sm"
+                      className={
+                        safeBulletinImg
+                          ? 'border-white/20 bg-black/45 text-white backdrop-blur-xs'
+                          : undefined
+                      }
+                    >
+                      {tag}
+                    </Badge>
+                  ))}
+                </div>
+
+                <div className="relative z-10 mt-6 space-y-2">
                   <h4
                     className={cn(
                       'line-clamp-2 text-[15px] font-semibold tracking-tight',
-                      currentBulletin.img_url ? 'text-white' : 'text-[var(--ink-primary)]',
+                      safeBulletinImg ? 'text-white' : 'text-[var(--ink-primary)]',
                     )}
                   >
                     {currentBulletin.title}
                   </h4>
-                  <p
-                    className={cn(
-                      'text-xs tabular-nums',
-                      currentBulletin.img_url ? 'text-zinc-300' : 'text-[var(--ink-muted)]',
-                    )}
-                  >
-                    {formatDate(currentBulletin.created_at, locale)}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p
+                      className={cn(
+                        'text-xs tabular-nums',
+                        safeBulletinImg ? 'text-zinc-300' : 'text-[var(--ink-muted)]',
+                      )}
+                    >
+                      {formatDate(currentBulletin.created_at, locale)}
+                    </p>
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1 text-xs font-medium transition-transform duration-150 group-hover:translate-x-0.5',
+                        safeBulletinImg ? 'text-white/90' : 'text-[var(--accent-primary)]',
+                      )}
+                    >
+                      {t('dashboard.noticeReadMore')}
+                      <ArrowRight className="h-3 w-3" />
+                    </span>
+                  </div>
                 </div>
               </button>
             ) : (
-              <EmptyState title={t('dashboard.noNotices')} className="min-h-[164px]" />
+              <EmptyState title={t('dashboard.noNotices')} className="min-h-[188px]" />
             )}
 
             {bulletins.length > 1 ? (
@@ -627,10 +809,10 @@ export function DashboardPage() {
                     aria-label={t('dashboard.slideLabel', { index: idx + 1 })}
                     onClick={() => setSlideIndex(idx)}
                     className={cn(
-                      'h-1 rounded-full transition-all cursor-pointer',
-                      idx === slideIndex % bulletins.length
-                        ? 'w-5 bg-[var(--ink-primary)]'
-                        : 'w-1.5 bg-[var(--border-strong)]',
+                      'h-1.5 rounded-full transition-all duration-200 cursor-pointer',
+                      idx === activeSlideIndex
+                        ? 'w-5 bg-[var(--accent-primary)]'
+                        : 'w-1.5 bg-[var(--border-strong)] hover:bg-[var(--ink-muted)]',
                     )}
                   />
                 ))}
@@ -640,7 +822,7 @@ export function DashboardPage() {
         </Card>
       </div>
 
-      {/* Uncluttered Quick-Stat Strip */}
+      {/* Quick-Stat Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           title={t('dashboard.statsBalance')}
@@ -672,70 +854,90 @@ export function DashboardPage() {
 
       {/* Shortcuts Strip */}
       <div>
-        <h2 className="mb-3 text-xs font-medium text-[var(--ink-muted)]">
+        <h2 className="mb-3 text-xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
           {t('dashboard.shortcuts')}
         </h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Link
             to="/knowledge"
-            className="flex items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] px-4 py-3.5 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]/35"
+            className="group flex items-start justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-4 shadow-[var(--shadow-card)] transition-all duration-150 hover:-translate-y-[1px] hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-card-hover)]"
           >
-            <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] group-hover:text-[var(--accent-primary)]">
                 <BookOpen className="h-4 w-4" />
               </div>
-              <span className="text-sm font-medium text-[var(--ink-primary)]">
-                {t('dashboard.viewTutorial')}
-              </span>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[var(--ink-primary)]">
+                  {t('dashboard.viewTutorial')}
+                </div>
+                <p className="mt-0.5 line-clamp-1 text-xs text-[var(--ink-muted)]">
+                  {t('dashboard.shortcutTutorialDesc')}
+                </p>
+              </div>
             </div>
-            <ArrowRight className="h-4 w-4 text-[var(--ink-muted)]" />
+            <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--ink-primary)]" />
           </Link>
 
           <button
             type="button"
             disabled={!access?.subscribe_url}
             onClick={() => setImportModalOpen(true)}
-            className="flex items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] px-4 py-3.5 text-left shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]/35 disabled:opacity-50 cursor-pointer"
+            className="group flex items-start justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-4 text-left shadow-[var(--shadow-card)] transition-all duration-150 hover:-translate-y-[1px] hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-card-hover)] disabled:pointer-events-none disabled:opacity-50 cursor-pointer"
           >
-            <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] group-hover:text-[var(--accent-primary)]">
                 <Download className="h-4 w-4" />
               </div>
-              <span className="text-sm font-medium text-[var(--ink-primary)]">
-                {t('dashboard.quickSubscribe')}
-              </span>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[var(--ink-primary)]">
+                  {t('dashboard.quickSubscribe')}
+                </div>
+                <p className="mt-0.5 line-clamp-1 text-xs text-[var(--ink-muted)]">
+                  {t('dashboard.shortcutSubscribeDesc')}
+                </p>
+              </div>
             </div>
-            <ArrowRight className="h-4 w-4 text-[var(--ink-muted)]" />
+            <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--ink-primary)]" />
           </button>
 
           <Link
             to="/plans"
-            className="flex items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] px-4 py-3.5 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]/35"
+            className="group flex items-start justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-4 shadow-[var(--shadow-card)] transition-all duration-150 hover:-translate-y-[1px] hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-card-hover)]"
           >
-            <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] group-hover:text-[var(--accent-primary)]">
                 <ShoppingBag className="h-4 w-4" />
               </div>
-              <span className="text-sm font-medium text-[var(--ink-primary)]">
-                {access?.plan_id ? t('dashboard.renewSubscription') : t('dashboard.buySubscription')}
-              </span>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[var(--ink-primary)]">
+                  {access?.plan_id ? t('dashboard.renewSubscription') : t('dashboard.buyPlanCta')}
+                </div>
+                <p className="mt-0.5 line-clamp-1 text-xs text-[var(--ink-muted)]">
+                  {t('dashboard.shortcutPlansDesc')}
+                </p>
+              </div>
             </div>
-            <ArrowRight className="h-4 w-4 text-[var(--ink-muted)]" />
+            <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--ink-primary)]" />
           </Link>
 
           <Link
             to="/tickets"
-            className="flex items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] px-4 py-3.5 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]/35"
+            className="group flex items-start justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-4 shadow-[var(--shadow-card)] transition-all duration-150 hover:-translate-y-[1px] hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-card-hover)]"
           >
-            <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] group-hover:text-[var(--accent-primary)]">
                 <MessageSquare className="h-4 w-4" />
               </div>
-              <span className="text-sm font-medium text-[var(--ink-primary)]">
-                {t('dashboard.encounteredIssue')}
-              </span>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[var(--ink-primary)]">
+                  {t('dashboard.encounteredIssue')}
+                </div>
+                <p className="mt-0.5 line-clamp-1 text-xs text-[var(--ink-muted)]">
+                  {t('dashboard.shortcutTicketsDesc')}
+                </p>
+              </div>
             </div>
-            <ArrowRight className="h-4 w-4 text-[var(--ink-muted)]" />
+            <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--ink-primary)]" />
           </Link>
         </div>
       </div>
@@ -756,7 +958,7 @@ export function DashboardPage() {
         {activeNotice ? <MarkdownView content={activeNotice.content} /> : null}
       </Modal>
 
-      {/* One-Click Import Modal */}
+      {/* One-Click Import Modal (Full Client List) */}
       <Modal
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
@@ -784,10 +986,16 @@ export function DashboardPage() {
               <Button
                 variant="primary"
                 className="justify-start"
-                onClick={() => handleCopyUrl(access.subscribe_url)}
-                leftIcon={<Copy className="h-4 w-4" />}
+                onClick={() => void handleCopyUrl(access.subscribe_url)}
+                leftIcon={
+                  copiedUrl ? (
+                    <Check className="h-4 w-4 text-emerald-400 dark:text-emerald-600" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )
+                }
               >
-                {t('dashboard.copySubUrl')}
+                {copiedUrl ? `${t('common.copiedShort')} ✓` : t('dashboard.copySubUrl')}
               </Button>
               <Button
                 variant="outline"
@@ -840,10 +1048,10 @@ export function DashboardPage() {
                   <a
                     key={client.id}
                     href={client.buildUrl(access.subscribe_url, brandName)}
-                    className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-3.5 py-2.5 text-sm font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]/50"
+                    className="group flex items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] px-3.5 py-2.5 text-sm font-medium text-[var(--ink-primary)] transition-all duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]/60"
                   >
                     <span>{client.name}</span>
-                    <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    <ExternalLink className="h-3.5 w-3.5 text-[var(--ink-muted)] transition-colors group-hover:text-[var(--accent-primary)]" />
                   </a>
                 ))}
               </div>
@@ -852,7 +1060,7 @@ export function DashboardPage() {
         ) : null}
       </Modal>
 
-      {/* QR Code Modal with Protocol Filter */}
+      {/* QR Code Modal with Protocol Filter & PNG/SVG Download */}
       <QRCodeModal
         open={qrModalOpen}
         onClose={() => setQrModalOpen(false)}
@@ -862,6 +1070,7 @@ export function DashboardPage() {
         protocolOptions={access?.available_protocols}
         filterLabel={t('dashboard.qrProtocolFilter')}
         copyLabel={t('dashboard.copySubUrl')}
+        fileName="subscription-qr"
       />
 
       {/* Reset Traffic Confirmation */}

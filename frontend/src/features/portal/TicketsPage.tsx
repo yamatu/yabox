@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BookOpen,
   CheckCircle2,
+  Headphones,
   MessageSquare,
   Plus,
+  Search,
   Send,
+  User,
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -50,6 +54,7 @@ export function TicketsPage() {
   const queryClient = useQueryClient();
 
   const [statusFilter, setStatusFilter] = useState<'all' | '0' | '1'>('all');
+  const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(
     routeTicketId ? Number(routeTicketId) : null,
   );
@@ -64,6 +69,7 @@ export function TicketsPage() {
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closing, setClosing] = useState(false);
 
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -80,12 +86,23 @@ export function TicketsPage() {
 
   const cases = casesQuery.data ?? [];
 
+  const filteredCases = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return cases;
+    return cases.filter(
+      (c) =>
+        c.subject.toLowerCase().includes(q) ||
+        `#${c.id}`.includes(q) ||
+        String(c.id).includes(q),
+    );
+  }, [cases, search]);
+
   // Auto-select first ticket if none selected
   useEffect(() => {
-    if (selectedId === null && cases.length > 0) {
-      setSelectedId(cases[0].id);
+    if (selectedId === null && filteredCases.length > 0) {
+      setSelectedId(filteredCases[0].id);
     }
-  }, [cases, selectedId]);
+  }, [filteredCases, selectedId]);
 
   const activeSummary = cases.find((c) => c.id === selectedId) ?? null;
 
@@ -102,11 +119,16 @@ export function TicketsPage() {
   });
 
   const detail = detailQuery.data;
-  const messageCount = detail?.messages?.length ?? 0;
+  const lastMessageId = detail?.messages?.[detail.messages.length - 1]?.id ?? 0;
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [selectedId, messageCount]);
+    if (!detail) return;
+    if (bottomRef.current) {
+      bottomRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    } else if (messagesContainerRef.current) {
+      messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
+    }
+  }, [selectedId, lastMessageId]);
 
   const handleCreateTicket = async (e: FormEvent) => {
     e.preventDefault();
@@ -206,19 +228,60 @@ export function TicketsPage() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Left Ticket List */}
         <Card className="flex max-h-[660px] flex-col overflow-hidden lg:col-span-4">
+          <div className="border-b border-[var(--border-default)] p-3">
+            <Input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t('tickets.searchPlaceholder')}
+              leftAddon={<Search className="h-3.5 w-3.5" />}
+              className="h-8 text-xs"
+            />
+          </div>
+
           <div className="flex-1 divide-y divide-[var(--border-default)]/70 overflow-y-auto">
             {casesQuery.isLoading ? (
               <PageLoader />
-            ) : cases.length === 0 ? (
+            ) : filteredCases.length === 0 ? (
               <div className="p-4">
                 <EmptyState
                   icon={<MessageSquare className="h-5 w-5" />}
-                  title={t('tickets.noTickets')}
+                  title={search.trim() ? t('common.noSearchResults') : t('tickets.noTickets')}
+                  description={
+                    search.trim() ? t('common.noSearchResultsDesc') : t('tickets.noTicketsDesc')
+                  }
+                  action={
+                    search.trim() ? (
+                      <Button variant="outline" size="sm" onClick={() => setSearch('')}>
+                        {t('common.clearSearch')}
+                      </Button>
+                    ) : (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => setNewModalOpen(true)}
+                          leftIcon={<Plus className="h-3.5 w-3.5" />}
+                        >
+                          {t('tickets.newTicket')}
+                        </Button>
+                        <Link to="/knowledge">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            leftIcon={<BookOpen className="h-3.5 w-3.5" />}
+                          >
+                            {t('tickets.openDocs')}
+                          </Button>
+                        </Link>
+                      </>
+                    )
+                  }
                   className="border-none"
                 />
               </div>
             ) : (
-              cases.map((item) => {
+              filteredCases.map((item) => {
                 const active = item.id === selectedId;
                 return (
                   <button
@@ -229,12 +292,18 @@ export function TicketsPage() {
                       if (routeTicketId) navigate(`/tickets/${item.id}`, { replace: true });
                     }}
                     className={cn(
-                      'w-full px-4 py-3.5 text-left transition-colors cursor-pointer',
+                      'relative w-full px-4 py-3.5 text-left transition-colors duration-150 cursor-pointer',
                       active
-                        ? 'bg-[var(--surface-subtle)]'
-                        : 'hover:bg-[var(--surface-subtle)]/45',
+                        ? 'bg-[var(--accent-soft)]/70'
+                        : 'hover:bg-[var(--surface-subtle)]/55',
                     )}
                   >
+                    {active ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-2 bottom-2 left-0 w-[3px] rounded-r-full bg-[var(--accent-primary)]"
+                      />
+                    ) : null}
                     <div className="flex items-start justify-between gap-2">
                       <span className="line-clamp-1 text-sm font-medium text-[var(--ink-primary)]">
                         {item.subject}
@@ -262,7 +331,7 @@ export function TicketsPage() {
                             : t('ticketStatus.waiting')}
                       </Badge>
                       <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                        {formatRelativeTime(item.updated_at, locale)}
+                        #{item.id} · {formatRelativeTime(item.updated_at, locale)}
                       </span>
                     </div>
                   </button>
@@ -279,6 +348,19 @@ export function TicketsPage() {
               <EmptyState
                 icon={<MessageSquare className="h-5 w-5" />}
                 title={t('tickets.selectTicket')}
+                description={cases.length === 0 ? t('tickets.noTicketsDesc') : undefined}
+                action={
+                  cases.length === 0 ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setNewModalOpen(true)}
+                      leftIcon={<Plus className="h-3.5 w-3.5" />}
+                    >
+                      {t('tickets.newTicket')}
+                    </Button>
+                  ) : undefined
+                }
                 className="border-none"
               />
             </div>
@@ -300,8 +382,16 @@ export function TicketsPage() {
                       {detail.status === 1 ? t('ticketStatus.closed') : t('ticketStatus.open')}
                     </Badge>
                   </div>
-                  <p className="mt-0.5 text-xs text-[var(--ink-muted)] tabular-nums">
-                    #{detail.id} · {formatDateTime(detail.created_at, locale)}
+                  <p className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)] tabular-nums">
+                    <span>
+                      #{detail.id} · {formatDateTime(detail.created_at, locale)}
+                    </span>
+                    {detail.status === 0 ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        {t('tickets.liveSyncHint')}
+                      </span>
+                    ) : null}
                   </p>
                 </div>
 
@@ -318,25 +408,52 @@ export function TicketsPage() {
               </div>
 
               {/* Messages */}
-              <div className="flex-1 space-y-3.5 overflow-y-auto bg-[var(--surface-canvas)]/70 p-5">
+              <div
+                ref={messagesContainerRef}
+                className="flex-1 space-y-4 overflow-y-auto bg-[var(--surface-canvas)]/75 p-5"
+              >
                 {(detail.messages ?? []).map((msg) => (
                   <div
                     key={msg.id}
-                    className={cn('flex flex-col', msg.is_mine ? 'items-end' : 'items-start')}
+                    className={cn(
+                      'flex items-start gap-2.5',
+                      msg.is_mine ? 'flex-row-reverse' : 'flex-row',
+                    )}
                   >
-                    <div className="mb-1 text-[11px] text-[var(--ink-muted)] tabular-nums">
-                      {msg.is_mine ? t('tickets.you') : t('tickets.support')} ·{' '}
-                      {formatDateTime(msg.created_at, locale)}
+                    <div
+                      className={cn(
+                        'mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs',
+                        msg.is_mine
+                          ? 'border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                          : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)]',
+                      )}
+                    >
+                      {msg.is_mine ? (
+                        <User className="h-3.5 w-3.5" />
+                      ) : (
+                        <Headphones className="h-3.5 w-3.5" />
+                      )}
                     </div>
                     <div
                       className={cn(
-                        'max-w-[82%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words',
-                        msg.is_mine
-                          ? 'rounded-tr-xs bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
-                          : 'rounded-tl-xs border border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-primary)]',
+                        'flex max-w-[80%] flex-col',
+                        msg.is_mine ? 'items-end' : 'items-start',
                       )}
                     >
-                      {msg.message}
+                      <div className="mb-1 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                        {msg.is_mine ? t('tickets.you') : t('tickets.support')} ·{' '}
+                        {formatDateTime(msg.created_at, locale)}
+                      </div>
+                      <div
+                        className={cn(
+                          'rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-[var(--shadow-card)]',
+                          msg.is_mine
+                            ? 'rounded-tr-sm bg-[var(--accent-primary)] text-white'
+                            : 'rounded-tl-sm border border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-primary)]',
+                        )}
+                      >
+                        {msg.message}
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -345,7 +462,7 @@ export function TicketsPage() {
 
               {/* Composer */}
               {detail.status === 1 ? (
-                <div className="flex items-center justify-center gap-2 border-t border-[var(--border-default)] bg-[var(--surface-subtle)]/40 px-5 py-3.5 text-xs text-[var(--ink-muted)]">
+                <div className="flex items-center justify-center gap-2 border-t border-[var(--border-default)] bg-[var(--surface-subtle)]/45 px-5 py-3.5 text-xs text-[var(--ink-muted)]">
                   <CheckCircle2 className="h-4 w-4" />
                   <span>{t('tickets.ticketClosedNotice')}</span>
                 </div>

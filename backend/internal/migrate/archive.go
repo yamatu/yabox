@@ -32,6 +32,11 @@ const (
 
 	encryptedArchiveMagic = "YBXENC1\n"
 	maskedSecretSentinel  = "***REDACTED***"
+
+	// Gzip bomb & memory exhaustion safety ceilings for archive restoration.
+	DefaultMaxArchiveCompressedBytes   int64 = 100 << 20 // 100 MiB compressed upload
+	DefaultMaxArchiveDecompressedBytes int64 = 512 << 20 // 512 MiB decompressed JSONL stream
+	DefaultMaxArchiveLineBytes         int   = 16 << 20  // 16 MiB per single JSONL record line
 )
 
 // ExportOptions configures Mode C portable .jsonl.gz archive export.
@@ -44,12 +49,15 @@ type ExportOptions struct {
 
 // ArchiveImportOptions configures Mode C portable .jsonl.gz archive restore.
 type ArchiveImportOptions struct {
-	TargetTablePrefix string // defaults to model.TablePrefix ("v2_")
-	DryRun            bool
-	TruncateTarget    bool
-	BatchSize         int
-	EncryptKey        string // required only if the archive is AES-256-GCM encrypted
-	SkipChecksum      bool   // allow importing archives without checksum trailer (default false)
+	TargetTablePrefix    string // defaults to model.TablePrefix ("v2_")
+	DryRun               bool
+	TruncateTarget       bool
+	BatchSize            int
+	EncryptKey           string // required only if the archive is AES-256-GCM encrypted
+	SkipChecksum         bool   // allow importing archives without checksum trailer (default false)
+	MaxCompressedBytes   int64  // defaults to DefaultMaxArchiveCompressedBytes (100 MiB)
+	MaxDecompressedBytes int64  // defaults to DefaultMaxArchiveDecompressedBytes (512 MiB)
+	MaxLineBytes         int    // defaults to DefaultMaxArchiveLineBytes (16 MiB)
 }
 
 // ArchiveManifest is written as line 1 of every .jsonl.gz snapshot archive.
@@ -256,11 +264,26 @@ func ImportArchive(ctx context.Context, db *gorm.DB, r io.Reader, opts ArchiveIm
 	if batchSize <= 0 {
 		batchSize = 1000
 	}
+	maxCompressed := opts.MaxCompressedBytes
+	if maxCompressed <= 0 {
+		maxCompressed = DefaultMaxArchiveCompressedBytes
+	}
+	maxDecompressed := opts.MaxDecompressedBytes
+	if maxDecompressed <= 0 {
+		maxDecompressed = DefaultMaxArchiveDecompressedBytes
+	}
+	maxLineBytes := opts.MaxLineBytes
+	if maxLineBytes <= 0 {
+		maxLineBytes = DefaultMaxArchiveLineBytes
+	}
 
 	started := time.Now()
 
+	// Cap compressed input stream to prevent unbounded reads before gzip/AES processing.
+	limitedCompressed := &boundedReader{r: r, limit: maxCompressed, errMsg: "archive compressed size exceeds safety limit"}
+
 	// Peek header bytes to detect optional AES-256-GCM encryption envelope transparently.
-	br := bufio.NewReaderSize(r, 64*1024)
+	br := bufio.NewReaderSize(limitedCompressed, 64*1024)
 	magicBytes, err := br.Peek(len(encryptedArchiveMagic))
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
 		return nil, fmt.Errorf("read archive header: %w", err)
@@ -287,6 +310,9 @@ func ImportArchive(ctx context.Context, db *gorm.DB, r io.Reader, opts ArchiveIm
 		return nil, fmt.Errorf("open gzip archive: %w", err)
 	}
 	defer func() { _ = gz.Close() }()
+
+	// Gzip bomb protection: cap total decompressed bytes read from gz.
+	boundedGZ := &boundedReader{r: gz, limit: maxDecompressed, errMsg: "archive decompressed size exceeds safety limit"}
 
 	report := &ImportReport{
 		DryRun:         opts.DryRun,
@@ -319,7 +345,7 @@ func ImportArchive(ctx context.Context, db *gorm.DB, r io.Reader, opts ArchiveIm
 			}
 		}
 
-		reader := bufio.NewReaderSize(gz, 256*1024)
+		reader := bufio.NewReaderSize(boundedGZ, 256*1024)
 		var (
 			manifest       *ArchiveManifest
 			checksumLine   *ArchiveChecksum
@@ -348,7 +374,7 @@ func ImportArchive(ctx context.Context, db *gorm.DB, r io.Reader, opts ArchiveIm
 		}
 
 		for {
-			rawLine, readErr := reader.ReadBytes('\n')
+			rawLine, readErr := readBoundedLine(reader, maxLineBytes)
 			if len(rawLine) > 0 {
 				lineNum++
 				trimmed := bytes.TrimSpace(rawLine)
@@ -685,4 +711,55 @@ func decryptAESGCM(blob []byte, passphrase string) ([]byte, error) {
 	nonce := payload[:gcm.NonceSize()]
 	ciphertext := payload[gcm.NonceSize():]
 	return gcm.Open(nil, nonce, ciphertext, []byte(encryptedArchiveMagic))
+}
+
+// boundedReader enforces a strict byte ceiling on an io.Reader (preventing gzip bombs and OOM).
+type boundedReader struct {
+	r      io.Reader
+	limit  int64
+	read   int64
+	errMsg string
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return b.r.Read(p)
+	}
+	remaining := b.limit - b.read
+	if remaining < 0 {
+		return 0, errors.New(b.errMsg)
+	}
+	// Read at most remaining+1 bytes so we can distinguish exact-limit EOF from overflow.
+	maxRead := remaining + 1
+	if int64(len(p)) > maxRead {
+		p = p[:maxRead]
+	}
+	n, err := b.r.Read(p)
+	b.read += int64(n)
+	if b.read > b.limit {
+		return 0, errors.New(b.errMsg)
+	}
+	return n, err
+}
+
+// readBoundedLine reads one newline-terminated line from br without allowing unbounded allocation.
+func readBoundedLine(br *bufio.Reader, maxLen int) ([]byte, error) {
+	if maxLen <= 0 {
+		maxLen = DefaultMaxArchiveLineBytes
+	}
+	var out []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(out)+len(frag) > maxLen {
+			return nil, errors.New("archive line exceeds maximum allowed length")
+		}
+		out = append(out, frag...)
+		if err == nil {
+			return out, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return out, err
+	}
 }

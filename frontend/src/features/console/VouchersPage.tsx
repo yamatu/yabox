@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, Download, Edit3, Layers, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Copy, Download, Edit3, Layers, Plus, Search, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   batchGenerateVouchers,
@@ -12,10 +12,12 @@ import {
   toggleVoucher,
   updateVoucher,
 } from '@/api/console';
+import { cn } from '@/lib/cn';
 import {
   Badge,
   Button,
   ConfirmDialog,
+  DEFAULT_PAGE_SIZE_OPTIONS,
   DataTable,
   Input,
   Modal,
@@ -25,6 +27,7 @@ import {
   daysUntil,
   formatCents,
   formatDateTime,
+  usePersistedPageSize,
   type DataTableColumn,
 } from '@/components/ui';
 import { ALL_PERIOD_KEYS, type CouponType, type PeriodKey } from '@/types/common';
@@ -55,9 +58,22 @@ export function VouchersPage() {
   const currency = useCurrencySymbol();
 
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePersistedPageSize('console.pageSize.vouchers', 20);
+  const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<1 | 2 | ''>('');
   const [deleteTarget, setDeleteTarget] = useState<ConsoleVoucherDTO | null>(null);
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch((prev) => {
+        if (prev !== searchInput) setPage(1);
+        return searchInput;
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   // Create/Edit/Batch modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -78,14 +94,15 @@ export function VouchersPage() {
   const [generatedCodes, setGeneratedCodes] = useState<string[] | null>(null);
 
   const vouchersQuery = useQuery({
-    queryKey: ['console', 'vouchers', page, search, typeFilter],
+    queryKey: ['console', 'vouchers', page, pageSize, search, typeFilter],
     queryFn: () =>
       getVouchers({
         page,
-        per_page: 20,
+        per_page: pageSize === 'all' ? 500 : pageSize,
         q: search.trim() || undefined,
         type: typeFilter,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const plansQuery = useQuery({ queryKey: ['console', 'plans'], queryFn: getConsolePlans });
@@ -141,6 +158,7 @@ export function VouchersPage() {
   const openModal = (v: ConsoleVoucherDTO | null, isBatch = false) => {
     setEditing(v);
     setBatchMode(isBatch);
+    setFormErrors({});
     if (v) {
       setName(v.name);
       setType(v.type);
@@ -176,32 +194,48 @@ export function VouchersPage() {
     setEndedAt(toLocalDateTimeInput(startSec + days * 86400));
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = (e?: FormEvent) => {
+    e?.preventDefault();
+    const errs: Record<string, string> = {};
     const startSec = fromLocalDateTimeInput(startedAt);
     const endSec = fromLocalDateTimeInput(endedAt);
-    if (!name.trim() || !startSec || !endSec || endSec <= startSec) {
-      toast.error(t('vouchers.invalidWindow'));
-      return;
+    if (!name.trim()) {
+      errs.name = t('vouchers.nameRequired');
+    }
+    if (!startSec || !endSec || endSec <= startSec) {
+      errs.endedAt = t('vouchers.endAfterStart');
     }
     const parsedValue =
       type === 1 ? majorInputToCents(valueInput) : Math.round(Number(valueInput));
     if (parsedValue === null || !Number.isFinite(parsedValue) || parsedValue <= 0) {
-      toast.error(t('vouchers.invalidValue'));
+      errs.value = t('vouchers.invalidValue');
+    } else if (type === 2 && (parsedValue < 1 || parsedValue > 100)) {
+      errs.value = t('vouchers.percentRange');
+    }
+    if (batchMode) {
+      const qty = Number(generateCount);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 1000) {
+        errs.generateCount = t('vouchers.batchQtyInvalid');
+      }
+    }
+    if (Object.keys(errs).length > 0) {
+      setFormErrors(errs);
       return;
     }
+    setFormErrors({});
 
     const payload: ConsoleVoucherSavePayload = {
       id: editing?.id,
       name: name.trim(),
       type,
-      value: parsedValue,
+      value: parsedValue!,
       code: batchMode ? undefined : code.trim() || undefined,
       limit_use: limitUse.trim() ? Number(limitUse) : null,
       limit_use_with_user: limitPerUser.trim() ? Number(limitPerUser) : null,
       limit_plan_ids: limitPlans.length > 0 ? limitPlans : null,
       limit_period: limitPeriods.length > 0 ? limitPeriods : null,
-      started_at: startSec,
-      ended_at: endSec,
+      started_at: startSec!,
+      ended_at: endSec!,
       generate_count: batchMode ? Math.max(1, Number(generateCount) || 1) : undefined,
     };
 
@@ -310,6 +344,8 @@ export function VouchersPage() {
           <Button
             size="icon"
             variant="ghost"
+            title={t('common.edit')}
+            aria-label={t('common.edit')}
             onClick={() => openModal(v, false)}
             className="h-8 w-8"
           >
@@ -318,6 +354,8 @@ export function VouchersPage() {
           <Button
             size="icon"
             variant="ghost"
+            title={t('common.delete')}
+            aria-label={t('common.delete')}
             onClick={() => setDeleteTarget(v)}
             className="h-8 w-8 text-rose-600"
           >
@@ -354,43 +392,102 @@ export function VouchersPage() {
         }
       />
 
+      {/* Debounced Search + Type Filter Chips */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative min-w-[240px] flex-1 max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                setSearch(searchInput);
+                setPage(1);
+              }
+            }}
+            placeholder={t('vouchers.search')}
+            className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] pl-9 pr-8 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/80 transition-colors focus:border-[var(--ink-primary)]/45 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/15"
+          />
+          {searchInput ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchInput('');
+                setSearch('');
+                setPage(1);
+              }}
+              aria-label={t('common.clearSearch')}
+              className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: '', label: t('vouchers.allTypes') },
+              { key: 2, label: t('vouchers.percentage') },
+              { key: 1, label: t('vouchers.fixedAmount') },
+            ] as const
+          ).map((chip) => {
+            const active = typeFilter === chip.key;
+            return (
+              <button
+                key={String(chip.key || 'all')}
+                type="button"
+                onClick={() => {
+                  setTypeFilter(chip.key);
+                  setPage(1);
+                }}
+                className={cn(
+                  'rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  active
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                    : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]',
+                )}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <DataTable
         data={vouchersQuery.data?.items ?? []}
         columns={columns}
         rowKey={(v) => v.id}
         loading={vouchersQuery.isLoading}
-        searchable
-        searchValue={search}
-        onSearchChange={(q) => {
-          setSearch(q);
-          setPage(1);
-        }}
-        searchPlaceholder={t('vouchers.search')}
         emptyTitle={t('vouchers.empty')}
+        emptyDescription={t('vouchers.emptyDesc')}
+        emptyAction={
+          <Button
+            size="sm"
+            onClick={() => openModal(null, false)}
+            leftIcon={<Plus className="h-3.5 w-3.5" />}
+          >
+            {t('vouchers.addVoucher')}
+          </Button>
+        }
         pagination={
           vouchersQuery.data
             ? {
                 page,
                 perPage: vouchersQuery.data.meta.per_page,
                 total: vouchersQuery.data.meta.total,
+                totalPages: vouchersQuery.data.meta.total_pages,
+                pageSize,
+                pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
                 onPageChange: setPage,
+                onPageSizeChange: (next) => {
+                  setPageSize(next);
+                  setPage(1);
+                },
               }
             : undefined
-        }
-        toolbar={
-          <Select
-            value={typeFilter === '' ? '' : String(typeFilter)}
-            onChange={(e) => {
-              setTypeFilter(e.target.value === '' ? '' : (Number(e.target.value) as 1 | 2));
-              setPage(1);
-            }}
-            options={[
-              { value: '', label: t('vouchers.allTypes') },
-              { value: '1', label: t('vouchers.fixedAmount') },
-              { value: '2', label: t('vouchers.percentage') },
-            ]}
-            className="h-9 text-xs"
-          />
         }
       />
 
@@ -413,7 +510,7 @@ export function VouchersPage() {
             </Button>
             <Button
               loading={saveMut.isPending || batchMut.isPending}
-              onClick={handleSubmit}
+              onClick={() => handleSubmit()}
               leftIcon={batchMode && downloadCsv ? <Download className="h-3.5 w-3.5" /> : undefined}
             >
               {batchMode
@@ -425,13 +522,17 @@ export function VouchersPage() {
           </>
         }
       >
-        <div className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Input
               label={t('vouchers.name')}
               required
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              error={formErrors.name}
+              onChange={(e) => {
+                setName(e.target.value);
+                setFormErrors((prev) => ({ ...prev, name: '' }));
+              }}
               placeholder={t('vouchers.namePlaceholder')}
             />
             {!batchMode ? (
@@ -448,13 +549,20 @@ export function VouchersPage() {
                 min={1}
                 max={1000}
                 value={generateCount}
-                onChange={(e) => setGenerateCount(e.target.value)}
+                error={formErrors.generateCount}
+                onChange={(e) => {
+                  setGenerateCount(e.target.value);
+                  setFormErrors((prev) => ({ ...prev, generateCount: '' }));
+                }}
               />
             )}
             <Select
               label={t('vouchers.discountType')}
               value={String(type)}
-              onChange={(e) => setType(Number(e.target.value) as CouponType)}
+              onChange={(e) => {
+                setType(Number(e.target.value) as CouponType);
+                setFormErrors((prev) => ({ ...prev, value: '' }));
+              }}
               options={[
                 { value: '2', label: t('vouchers.percentage') },
                 { value: '1', label: t('vouchers.fixedLabel', { currency }) },
@@ -471,7 +579,11 @@ export function VouchersPage() {
               min={0}
               max={type === 2 ? 100 : undefined}
               value={valueInput}
-              onChange={(e) => setValueInput(e.target.value)}
+              error={formErrors.value}
+              onChange={(e) => {
+                setValueInput(e.target.value);
+                setFormErrors((prev) => ({ ...prev, value: '' }));
+              }}
             />
             <Input
               label={t('vouchers.maxTotalUses')}
@@ -519,7 +631,11 @@ export function VouchersPage() {
                 label={t('vouchers.endLabel')}
                 type="datetime-local"
                 value={endedAt}
-                onChange={(e) => setEndedAt(e.target.value)}
+                error={formErrors.endedAt}
+                onChange={(e) => {
+                  setEndedAt(e.target.value);
+                  setFormErrors((prev) => ({ ...prev, endedAt: '' }));
+                }}
               />
             </div>
           </div>
@@ -589,7 +705,8 @@ export function VouchersPage() {
               label={t('vouchers.downloadCsvToggle')}
             />
           ) : null}
-        </div>
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
       {/* Generated Codes Result Modal */}

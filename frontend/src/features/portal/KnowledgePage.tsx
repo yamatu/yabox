@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, ChevronRight, FileText, Search } from 'lucide-react';
+import { BookOpen, ChevronRight, FileText, FolderOpen, MessageSquare, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { useT } from '@/i18n';
 import { getDocDetail, getDocs } from '@/api/portal';
 import {
   Badge,
+  Button,
   Card,
   CardContent,
   CardHeader,
@@ -104,7 +106,7 @@ export function KnowledgePage() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('knowledge.searchPlaceholder')}
             leftAddon={<Search className="h-4 w-4" />}
-            containerClassName="w-60"
+            containerClassName="w-64"
           />
           <Select
             value={docLang}
@@ -125,13 +127,38 @@ export function KnowledgePage() {
       {docsQuery.isLoading ? (
         <PageLoader label={t('common.loading')} />
       ) : visibleGroups.length === 0 ? (
-        <EmptyState icon={<BookOpen className="h-5 w-5" />} title={t('knowledge.noDocs')} />
+        <EmptyState
+          icon={<BookOpen className="h-5 w-5" />}
+          title={t('knowledge.noDocs')}
+          description={t('knowledge.noDocsDesc')}
+          action={
+            search.trim() ? (
+              <Button variant="outline" size="sm" onClick={() => setSearch('')}>
+                {t('common.clearSearch')}
+              </Button>
+            ) : (
+              <Link to="/tickets">
+                <Button variant="outline" size="sm" leftIcon={<MessageSquare className="h-3.5 w-3.5" />}>
+                  {t('knowledge.contactSupport')}
+                </Button>
+              </Link>
+            )
+          }
+        />
       ) : (
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
           {visibleGroups.map((group) => (
-            <Card key={group.category} className="overflow-hidden">
-              <CardHeader className="border-b border-[var(--border-default)] pb-3">
-                <CardTitle>{group.category}</CardTitle>
+            <Card
+              key={group.category}
+              className="overflow-hidden transition-all duration-150 hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-card-hover)]"
+            >
+              <CardHeader className="border-b border-[var(--border-default)] bg-[var(--surface-subtle)]/35 pb-3.5">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--accent-primary)]">
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  </div>
+                  <CardTitle>{group.category}</CardTitle>
+                </div>
                 <Badge variant="neutral" size="sm">
                   {t('knowledge.articlesCount', { count: group.items.length })}
                 </Badge>
@@ -143,10 +170,10 @@ export function KnowledgePage() {
                       key={item.id}
                       type="button"
                       onClick={() => setOpenDocId(item.id)}
-                      className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-[var(--surface-subtle)]/45 cursor-pointer"
+                      className="group flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors duration-150 hover:bg-[var(--surface-subtle)]/55 cursor-pointer"
                     >
                       <div className="flex min-w-0 items-center gap-3">
-                        <FileText className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                        <FileText className="h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-colors group-hover:text-[var(--accent-primary)]" />
                         <div className="min-w-0">
                           <div className="truncate text-sm font-medium text-[var(--ink-primary)]">
                             {item.title}
@@ -156,7 +183,7 @@ export function KnowledgePage() {
                           </div>
                         </div>
                       </div>
-                      <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--ink-primary)]" />
                     </button>
                   ))}
                 </div>
@@ -176,14 +203,31 @@ export function KnowledgePage() {
             ? `${detailQuery.data.category} · ${formatDate(detailQuery.data.updated_at, locale)}`
             : undefined
         }
+        headerExtra={
+          detailQuery.data?.category ? (
+            <Badge variant="primary" size="sm">
+              {detailQuery.data.category}
+            </Badge>
+          ) : null
+        }
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-[var(--ink-muted)]">{t('knowledge.stillNeedHelp')}</span>
+            <Link to="/tickets" onClick={() => setOpenDocId(null)}>
+              <Button size="sm" variant="outline" leftIcon={<MessageSquare className="h-3.5 w-3.5" />}>
+                {t('knowledge.contactSupport')}
+              </Button>
+            </Link>
+          </div>
+        }
         size="xl"
       >
         {detailQuery.isLoading ? (
           <PageLoader label={t('common.loading')} />
         ) : detailQuery.data ? (
-          <div className="mx-auto min-w-0 max-w-3xl break-words py-1">
-            <MarkdownView content={detailQuery.data.body} />
-          </div>
+          <article className="mx-auto min-w-0 max-w-3xl break-words py-1">
+            <MarkdownView content={detailQuery.data.body} className="leading-[1.8]" />
+          </article>
         ) : null}
       </Drawer>
     </div>

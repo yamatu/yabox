@@ -13,11 +13,14 @@ import {
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
+  Check,
   Copy,
   Edit3,
   Eye,
   EyeOff,
   HardDrive,
+  Info,
   KeyRound,
   Link2,
   Plus,
@@ -103,9 +106,12 @@ export function HostsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingHost, setEditingHost] = useState<ConsoleHostDTO | null>(null);
   const [formName, setFormName] = useState('');
+  const [formNameError, setFormNameError] = useState('');
   const [formNotes, setFormNotes] = useState('');
   const [formActive, setFormActive] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<ConsoleHostDTO | null>(null);
+  const [installCopied, setInstallCopied] = useState(false);
+  const [tokenCopied, setTokenCopied] = useState(false);
 
   // Detail Drawer
   const [detailHost, setDetailHost] = useState<ConsoleHostDTO | null>(null);
@@ -303,6 +309,7 @@ export function HostsPage() {
   const openCreateModal = () => {
     setEditingHost(null);
     setFormName('');
+    setFormNameError('');
     setFormNotes('');
     setFormActive(true);
     setFormOpen(true);
@@ -311,6 +318,7 @@ export function HostsPage() {
   const openEditModal = (h: ConsoleHostDTO) => {
     setEditingHost(h);
     setFormName(h.name);
+    setFormNameError('');
     setFormNotes(h.notes ?? '');
     setFormActive(h.is_active);
     setFormOpen(true);
@@ -489,6 +497,75 @@ export function HostsPage() {
         />
       </div>
 
+      {/* Empty-fleet onboarding guide comparing Standalone V2bX vs Bound Host Machines */}
+      {!hostsQuery.isLoading && hosts.length === 0 ? (
+        <Card className="border-[var(--border-default)] bg-[var(--surface-card)]">
+          <CardHeader className="pb-3">
+            <div className="space-y-1">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Info className="h-4 w-4 text-[var(--accent-primary)]" />
+                {t('hosts.guide.title')}
+              </CardTitle>
+              <p className="text-xs text-[var(--ink-muted)]">{t('hosts.guide.subtitle')}</p>
+            </div>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="flex flex-col justify-between rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/35 p-4">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <Server className="h-4 w-4 text-[var(--ink-secondary)]" />
+                  <Badge variant="neutral" size="sm">
+                    {t('hosts.guide.standaloneBadge')}
+                  </Badge>
+                </div>
+                <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                  {t('hosts.guide.standaloneTitle')}
+                </div>
+                <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  {t('hosts.guide.standaloneDesc')}
+                </p>
+              </div>
+              <div className="mt-4">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => navigate(`${basePath}/nodes`)}
+                  rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
+                >
+                  {t('hosts.guide.standaloneAction')}
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-xl border border-[var(--accent-primary)]/30 bg-[var(--accent-soft)]/35 p-4">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <HardDrive className="h-4 w-4 text-[var(--accent-primary)]" />
+                  <Badge variant="primary" size="sm">
+                    {t('hosts.guide.managedBadge')}
+                  </Badge>
+                </div>
+                <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                  {t('hosts.guide.managedTitle')}
+                </div>
+                <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  {t('hosts.guide.managedDesc')}
+                </p>
+              </div>
+              <div className="mt-4">
+                <Button
+                  size="sm"
+                  onClick={openCreateModal}
+                  leftIcon={<Plus className="h-3.5 w-3.5" />}
+                >
+                  {t('hosts.guide.managedAction')}
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
       <DataTable
         data={filteredHosts}
         columns={columns}
@@ -500,6 +577,11 @@ export function HostsPage() {
         searchPlaceholder={t('hosts.searchPlaceholder')}
         emptyTitle={t('hosts.emptyTitle')}
         emptyDescription={t('hosts.emptyDesc')}
+        emptyAction={
+          <Button size="sm" onClick={openCreateModal} leftIcon={<Plus className="h-3.5 w-3.5" />}>
+            {t('hosts.addHost')}
+          </Button>
+        }
         toolbar={
           <Select
             value={statusFilter}
@@ -536,9 +618,10 @@ export function HostsPage() {
               loading={saveHostMut.isPending}
               onClick={() => {
                 if (!formName.trim()) {
-                  toast.error(t('hosts.err.nameRequired'));
+                  setFormNameError(t('hosts.err.nameRequired'));
                   return;
                 }
+                setFormNameError('');
                 saveHostMut.mutate({
                   id: editingHost?.id,
                   name: formName.trim(),
@@ -557,7 +640,11 @@ export function HostsPage() {
             label={t('hosts.modal.name')}
             required
             value={formName}
-            onChange={(e) => setFormName(e.target.value)}
+            error={formNameError}
+            onChange={(e) => {
+              setFormName(e.target.value);
+              if (formNameError) setFormNameError('');
+            }}
             placeholder={t('hosts.modal.namePlaceholder')}
           />
           <Textarea
@@ -580,6 +667,39 @@ export function HostsPage() {
           detailHost ? `${detailHost.name} (SID:${detailHost.id})` : t('hosts.drawer.title')
         }
         description={detailHost?.notes || t('hosts.drawer.descFallback')}
+        headerExtra={
+          detailHost ? (
+            <div className="flex items-center gap-1.5">
+              {!detailHost.is_active ? (
+                <Badge variant="neutral" size="sm">
+                  {t('hosts.filter.disabled')}
+                </Badge>
+              ) : detailHost.is_online ? (
+                <Badge variant="success" size="sm" dot>
+                  {t('hosts.filter.online')}
+                </Badge>
+              ) : (
+                <Badge variant="danger" size="sm" dot>
+                  {t('hosts.filter.offline')}
+                </Badge>
+              )}
+              {detailHost.high_load ? (
+                <Badge variant="danger" size="sm">
+                  {t('hosts.highLoadBadge')}
+                </Badge>
+              ) : null}
+              <Button
+                size="icon"
+                variant="ghost"
+                title={t('common.edit')}
+                onClick={() => openEditModal(detailHost)}
+                className="h-7 w-7"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          ) : null
+        }
       >
         {detailHost ? (
           <div className="space-y-5">
@@ -823,11 +943,21 @@ export function HostsPage() {
                       variant="ghost"
                       onClick={async () => {
                         const ok = await copyToClipboard(revealedToken);
-                        if (ok) toast.success(t('hosts.toast.tokenCopied'));
+                        if (ok) {
+                          setTokenCopied(true);
+                          toast.success(t('hosts.toast.tokenCopied'));
+                          window.setTimeout(() => setTokenCopied(false), 1800);
+                        }
                       }}
-                      leftIcon={<Copy className="h-3.5 w-3.5" />}
+                      leftIcon={
+                        tokenCopied ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )
+                      }
                     >
-                      {t('common.copy')}
+                      {tokenCopied ? t('hosts.install.copiedBtn') : t('common.copy')}
                     </Button>
                     <Button
                       size="sm"
@@ -863,26 +993,41 @@ export function HostsPage() {
             {/* Agent Install Command Card */}
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="flex items-center gap-2 text-sm">
-                  <Terminal className="h-4 w-4 text-[var(--accent-primary)]" />
-                  {t('hosts.install.title')}
-                </CardTitle>
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <Terminal className="h-4 w-4 text-[var(--accent-primary)]" />
+                    {t('hosts.install.title')}
+                  </CardTitle>
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                    {t('hosts.install.steps')}
+                  </p>
+                </div>
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant={installCopied ? 'primary' : 'outline'}
                   disabled={!hostInstallQuery.data?.command}
                   onClick={async () => {
                     if (!hostInstallQuery.data?.command) return;
                     const ok = await copyToClipboard(hostInstallQuery.data.command);
-                    if (ok) toast.success(t('hosts.toast.installCopied'));
+                    if (ok) {
+                      setInstallCopied(true);
+                      toast.success(t('hosts.toast.installCopied'));
+                      window.setTimeout(() => setInstallCopied(false), 1800);
+                    }
                   }}
-                  leftIcon={<Copy className="h-3.5 w-3.5" />}
+                  leftIcon={
+                    installCopied ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )
+                  }
                 >
-                  {t('common.copy')}
+                  {installCopied ? t('hosts.install.copiedBtn') : t('common.copy')}
                 </Button>
               </CardHeader>
               <CardContent>
-                <pre className="overflow-x-auto rounded-xl bg-slate-950 p-3.5 font-mono text-xs leading-relaxed text-slate-100">
+                <pre className="overflow-x-auto rounded-xl border border-[var(--border-default)] bg-slate-950 p-3.5 font-mono text-xs leading-relaxed text-slate-100">
                   {hostInstallQuery.data?.command || t('hosts.install.loading')}
                 </pre>
               </CardContent>

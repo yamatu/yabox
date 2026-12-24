@@ -29,7 +29,7 @@ const (
 	wsHeartbeatTTL    = 30 * time.Second
 	wsNodeAliveTTL    = 5 * time.Minute
 	wsSendQueueSize   = 256
-	wsMaxMessageBytes = 4 * 1024 * 1024 // 4 MiB
+	wsMaxMessageBytes = 1 * 1024 * 1024 // 1 MiB strict inbound frame cap (OOM protection)
 )
 
 // WSEnvelope is the standard bidirectional JSON wire frame exchanged with proxy nodes & host machines.
@@ -563,6 +563,15 @@ func (s *NodeSyncService) handleInboundMessage(ctx context.Context, cl *wsClient
 	targetNodeID := cl.nodeID
 	if cl.mode == "machine" {
 		if reqNID := extractInt64FromMap(dataMap, "node_id"); reqNID > 0 {
+			// SECURITY FIX: strictly enforce that a machine WS session may only access or report
+			// on servers explicitly bound to this machine (prevents cross-node IDOR).
+			cl.mu.Lock()
+			_, allowed := cl.nodeIDs[reqNID]
+			cl.mu.Unlock()
+			if !allowed {
+				s.sendFrame(cl, "error", map[string]any{"message": "node is not bound to this machine"})
+				return
+			}
 			targetNodeID = reqNID
 		}
 	}

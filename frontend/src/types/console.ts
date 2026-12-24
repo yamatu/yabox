@@ -843,13 +843,44 @@ export interface ConsoleUserUpdatePayload {
   remarks?: string | null;
 }
 
+export interface ConsoleUserCreatePayload {
+  email: string;
+  password?: string;
+  plan_id?: number | null;
+  group_id?: number | null;
+  transfer_enable?: number;
+  expired_at?: number | null;
+  balance?: number;
+  speed_limit?: number | null;
+  device_limit?: number | null;
+  remarks?: string | null;
+}
+
+export interface ConsoleUserCreateResponseDTO extends ConsoleUserDTO {
+  initial_password?: string;
+}
+
 export interface ConsoleUserGeneratePayload {
+  email?: string;
   email_prefix?: string;
   email_domain?: string;
   password?: string;
   expired_at?: number | null;
   plan_id?: number | null;
+  transfer_enable?: number;
+  balance?: number;
   generate_count: number;
+  remarks?: string;
+}
+
+export interface ConsoleGeneratedUserDTO {
+  id?: number;
+  email: string;
+  password: string;
+  uuid?: string;
+  token?: string;
+  subscribe_url?: string;
+  expired_at?: number | null;
 }
 
 export interface ConsoleUserBroadcastPayload {

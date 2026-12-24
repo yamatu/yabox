@@ -2,24 +2,26 @@
 
 @layer base {
   :root {
-    --surface-canvas: #fafafa;
+    --surface-canvas: #f8f9fb;
     --surface-card: #ffffff;
-    --surface-subtle: #f4f4f5;
-    --surface-hover: #f4f4f5;
-    --border-default: #e4e4e7;
-    --border-subtle: #f4f4f5;
-    --border-strong: #d4d4d8;
+    --surface-elevated: #ffffff;
+    --surface-subtle: #f3f4f6;
+    --surface-hover: #ecedf0;
+    --border-default: #e4e5e9;
+    --border-subtle: #eff0f3;
+    --border-strong: #cfd2da;
     --ink-primary: #09090b;
     --ink-secondary: #52525b;
     --ink-muted: #71717a;
     --accent-primary: #2563eb;
     --accent-hover: #1d4ed8;
-    --accent-soft: rgba(37, 99, 235, 0.08);
+    --accent-soft: rgba(37, 99, 235, 0.09);
     --btn-primary-bg: #18181b;
     --btn-primary-hover: #27272a;
     --btn-primary-fg: #fafafa;
-    --shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
-    --shadow-elevated: 0 10px 30px -8px rgba(0, 0, 0, 0.08), 0 2px 8px -2px rgba(0, 0, 0, 0.04);
+    --shadow-card: 0 1px 2px 0 rgba(9, 9, 11, 0.04), 0 1px 1px -0.5px rgba(9, 9, 11, 0.025);
+    --shadow-card-hover: 0 8px 22px -8px rgba(9, 9, 11, 0.09), 0 2px 6px -2px rgba(9, 9, 11, 0.04);
+    --shadow-elevated: 0 18px 40px -12px rgba(9, 9, 11, 0.14), 0 4px 12px -2px rgba(9, 9, 11, 0.06);
     --status-ok: #16a34a;
     --status-warn: #d97706;
     --status-err: #dc2626;
@@ -28,23 +30,25 @@
 
   .dark {
     --surface-canvas: #09090b;
-    --surface-card: #111113;
-    --surface-subtle: #18181b;
-    --surface-hover: #1f1f23;
-    --border-default: #27272a;
-    --border-subtle: #1c1c20;
-    --border-strong: #3f3f46;
+    --surface-card: #111114;
+    --surface-elevated: #16161a;
+    --surface-subtle: #19191e;
+    --surface-hover: #222228;
+    --border-default: #26262c;
+    --border-subtle: #1b1b20;
+    --border-strong: #3c3c45;
     --ink-primary: #fafafa;
-    --ink-secondary: #a1a1aa;
-    --ink-muted: #71717a;
+    --ink-secondary: #b4b4bd;
+    --ink-muted: #84848f;
     --accent-primary: #3b82f6;
     --accent-hover: #60a5fa;
-    --accent-soft: rgba(59, 130, 246, 0.12);
+    --accent-soft: rgba(59, 130, 246, 0.15);
     --btn-primary-bg: #fafafa;
     --btn-primary-hover: #e4e4e7;
     --btn-primary-fg: #09090b;
-    --shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.25);
-    --shadow-elevated: 0 16px 36px -10px rgba(0, 0, 0, 0.55);
+    --shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.35), inset 0 1px 0 0 rgba(255, 255, 255, 0.03);
+    --shadow-card-hover: 0 10px 26px -10px rgba(0, 0, 0, 0.6), inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+    --shadow-elevated: 0 24px 48px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.04);
     --status-ok: #22c55e;
     --status-warn: #f59e0b;
     --status-err: #ef4444;
@@ -63,6 +67,16 @@
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
   }
 
   ::selection {
@@ -86,6 +100,73 @@
 
   ::-webkit-scrollbar-thumb:hover {
     background: var(--ink-muted);
+  }
+}
+
+@keyframes ui-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ui-scale-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ui-slide-in-right {
+  from {
+    opacity: 0.4;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ui-slide-in-left {
+  from {
+    opacity: 0.4;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.ui-fade-in {
+  animation: ui-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ui-scale-in {
+  animation: ui-scale-in 170ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ui-slide-in-right {
+  animation: ui-slide-in-right 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ui-slide-in-left {
+  animation: ui-slide-in-left 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-fade-in,
+  .ui-scale-in,
+  .ui-slide-in-right,
+  .ui-slide-in-left {
+    animation: none;
   }
 }
 

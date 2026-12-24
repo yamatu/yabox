@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Area,
@@ -20,8 +20,10 @@ import {
   Gift,
   History,
   Plus,
+  Search,
   Ticket,
   Trash2,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -38,6 +40,7 @@ import {
   patchGiftCardCode,
   updateGiftCardTemplate,
 } from '@/api/console';
+import { cn } from '@/lib/cn';
 import {
   Badge,
   Button,
@@ -137,12 +140,14 @@ export function GiftCardsPage() {
   const [specialEnd, setSpecialEnd] = useState('');
   const [festivalBonus, setFestivalBonus] = useState('');
   const [deleteTplTarget, setDeleteTplTarget] = useState<ConsoleGiftCardTemplateDTO | null>(null);
+  const [tplErrors, setTplErrors] = useState<Record<string, string>>({});
 
   // Codes state
   const [codesPage, setCodesPage] = useState(1);
   const [codesPageSize, setCodesPageSize] = usePersistedPageSize('console.pageSize.gcCodes', 20);
   const [codesTplFilter, setCodesTplFilter] = useState('');
   const [codesStatusFilter, setCodesStatusFilter] = useState('');
+  const [codesSearchInput, setCodesSearchInput] = useState('');
   const [codesSearch, setCodesSearch] = useState('');
   const [genOpen, setGenOpen] = useState(false);
   const [genTplId, setGenTplId] = useState('');
@@ -150,14 +155,36 @@ export function GiftCardsPage() {
   const [genPrefix, setGenPrefix] = useState('GC-');
   const [genExpiresHours, setGenExpiresHours] = useState('');
   const [genMaxUsage, setGenMaxUsage] = useState('1');
+  const [genErrors, setGenErrors] = useState<Record<string, string>>({});
   const [generatedCodes, setGeneratedCodes] = useState<string[] | null>(null);
   const [deleteCodeTarget, setDeleteCodeTarget] = useState<ConsoleGiftCardCodeDTO | null>(null);
 
   // Usages state
   const [usagesPage, setUsagesPage] = useState(1);
   const [usagesPageSize, setUsagesPageSize] = usePersistedPageSize('console.pageSize.gcUsages', 20);
+  const [usagesSearchInput, setUsagesSearchInput] = useState('');
   const [usagesSearch, setUsagesSearch] = useState('');
   const [usageDetail, setUsageDetail] = useState<ConsoleGiftCardUsageDTO | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setCodesSearch((prev) => {
+        if (prev !== codesSearchInput) setCodesPage(1);
+        return codesSearchInput;
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [codesSearchInput]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setUsagesSearch((prev) => {
+        if (prev !== usagesSearchInput) setUsagesPage(1);
+        return usagesSearchInput;
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [usagesSearchInput]);
 
   // Stats state
   const [statsStart, setStatsStart] = useState('');
@@ -264,6 +291,7 @@ export function GiftCardsPage() {
 
   const openTemplateModal = (tpl: ConsoleGiftCardTemplateDTO | null) => {
     setEditingTpl(tpl);
+    setTplErrors({});
     if (tpl) {
       setTplName(tpl.name);
       setTplType(tpl.type);
@@ -347,10 +375,11 @@ export function GiftCardsPage() {
     setTplModalOpen(true);
   };
 
-  const handleSaveTemplate = () => {
+  const handleSaveTemplate = (e?: FormEvent) => {
+    e?.preventDefault();
+    const errs: Record<string, string> = {};
     if (!tplName.trim()) {
-      toast.error(t('gc.tplNameRequired'));
-      return;
+      errs.tplName = t('gc.tplNameRequired');
     }
     let randomRewards: GiftCardRandomRewardItem[] | undefined;
     if (tplType === 3) {
@@ -358,10 +387,14 @@ export function GiftCardsPage() {
         randomRewards = JSON.parse(randomPoolText) as GiftCardRandomRewardItem[];
         if (!Array.isArray(randomRewards)) throw new Error('invalid');
       } catch {
-        toast.error(t('gc.mysteryJsonInvalid'));
-        return;
+        errs.randomPool = t('gc.mysteryJsonInvalid');
       }
     }
+    if (Object.keys(errs).length > 0) {
+      setTplErrors(errs);
+      return;
+    }
+    setTplErrors({});
 
     const balCents = majorInputToCents(rewardBalance);
     saveTplMut.mutate({
@@ -481,6 +514,8 @@ export function GiftCardsPage() {
           <Button
             size="icon"
             variant="ghost"
+            title={t('common.edit')}
+            aria-label={t('common.edit')}
             onClick={() => openTemplateModal(r)}
             className="h-8 w-8"
           >
@@ -489,6 +524,8 @@ export function GiftCardsPage() {
           <Button
             size="icon"
             variant="ghost"
+            title={t('common.delete')}
+            aria-label={t('common.delete')}
             onClick={() => setDeleteTplTarget(r)}
             className="h-8 w-8 text-rose-600"
           >
@@ -575,6 +612,8 @@ export function GiftCardsPage() {
           <Button
             size="icon"
             variant="ghost"
+            title={t('common.delete')}
+            aria-label={t('common.delete')}
             onClick={() => setDeleteCodeTarget(c)}
             className="h-8 w-8 text-rose-600"
           >
@@ -634,7 +673,14 @@ export function GiftCardsPage() {
       header: t('common.details'),
       align: 'right',
       render: (u) => (
-        <Button size="icon" variant="ghost" onClick={() => setUsageDetail(u)} className="h-8 w-8">
+        <Button
+          size="icon"
+          variant="ghost"
+          title={t('common.viewDetails')}
+          aria-label={t('common.viewDetails')}
+          onClick={() => setUsageDetail(u)}
+          className="h-8 w-8"
+        >
           <Eye className="h-3.5 w-3.5" />
         </Button>
       ),
@@ -718,43 +764,84 @@ export function GiftCardsPage() {
           searchable
           searchPlaceholder={t('gc.searchTemplates')}
           emptyTitle={t('gc.emptyTemplates')}
+          emptyDescription={t('gc.emptyTemplatesDesc')}
+          emptyAction={
+            <Button
+              size="sm"
+              onClick={() => openTemplateModal(null)}
+              leftIcon={<Plus className="h-3.5 w-3.5" />}
+            >
+              {t('gc.addTemplate')}
+            </Button>
+          }
         />
       ) : null}
 
       {/* Tab 2: Codes */}
       {tab === 'codes' ? (
-        <DataTable
-          data={codesQuery.data?.items ?? []}
-          columns={codeColumns}
-          rowKey={(c) => c.id}
-          loading={codesQuery.isLoading}
-          searchable
-          searchValue={codesSearch}
-          onSearchChange={(q) => {
-            setCodesSearch(q);
-            setCodesPage(1);
-          }}
-          searchPlaceholder={t('gc.searchCodes')}
-          emptyTitle={t('gc.emptyCodes')}
-          pagination={
-            codesQuery.data
-              ? {
-                  page: codesPage,
-                  perPage: codesQuery.data.meta.per_page,
-                  total: codesQuery.data.meta.total,
-                  totalPages: codesQuery.data.meta.total_pages,
-                  pageSize: codesPageSize,
-                  pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
-                  onPageChange: setCodesPage,
-                  onPageSizeChange: (next) => {
-                    setCodesPageSize(next);
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative min-w-[220px] flex-1 max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <input
+                type="text"
+                value={codesSearchInput}
+                onChange={(e) => setCodesSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    setCodesSearch(codesSearchInput);
                     setCodesPage(1);
-                  },
-                }
-              : undefined
-          }
-          toolbar={
-            <>
+                  }
+                }}
+                placeholder={t('gc.searchCodes')}
+                className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] pl-9 pr-8 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/80 transition-colors focus:border-[var(--ink-primary)]/45 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/15"
+              />
+              {codesSearchInput ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCodesSearchInput('');
+                    setCodesSearch('');
+                    setCodesPage(1);
+                  }}
+                  aria-label={t('common.clearSearch')}
+                  className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: '', label: t('gc.allStatus') },
+                  { key: '0', label: t('gc.codeStatus0') },
+                  { key: '1', label: t('gc.codeStatus1') },
+                  { key: '2', label: t('gc.codeStatus2') },
+                  { key: '3', label: t('gc.codeStatus3') },
+                ] as const
+              ).map((chip) => {
+                const active = codesStatusFilter === chip.key;
+                return (
+                  <button
+                    key={chip.key || 'all'}
+                    type="button"
+                    onClick={() => {
+                      setCodesStatusFilter(chip.key);
+                      setCodesPage(1);
+                    }}
+                    className={cn(
+                      'rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                      active
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                        : 'border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]',
+                    )}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
               <Select
                 value={codesTplFilter}
                 onChange={(e) => {
@@ -768,61 +855,111 @@ export function GiftCardsPage() {
                     label: tpl.name,
                   })),
                 ]}
-                className="h-9 text-xs"
+                className="h-8 text-xs"
               />
-              <Select
-                value={codesStatusFilter}
-                onChange={(e) => {
-                  setCodesStatusFilter(e.target.value);
-                  setCodesPage(1);
+            </div>
+          </div>
+
+          <DataTable
+            data={codesQuery.data?.items ?? []}
+            columns={codeColumns}
+            rowKey={(c) => c.id}
+            loading={codesQuery.isLoading}
+            emptyTitle={t('gc.emptyCodes')}
+            emptyDescription={t('gc.emptyCodesDesc')}
+            emptyAction={
+              <Button
+                size="sm"
+                onClick={() => {
+                  setGenTplId(templatesQuery.data?.[0] ? String(templatesQuery.data[0].id) : '');
+                  setGenErrors({});
+                  setGenOpen(true);
                 }}
-                options={[
-                  { value: '', label: t('gc.allStatus') },
-                  { value: '0', label: t('gc.codeStatus0') },
-                  { value: '1', label: t('gc.codeStatus1') },
-                  { value: '2', label: t('gc.codeStatus2') },
-                  { value: '3', label: t('gc.codeStatus3') },
-                ]}
-                className="h-9 text-xs"
-              />
-            </>
-          }
-        />
+                leftIcon={<Plus className="h-3.5 w-3.5" />}
+              >
+                {t('gc.genCodes')}
+              </Button>
+            }
+            pagination={
+              codesQuery.data
+                ? {
+                    page: codesPage,
+                    perPage: codesQuery.data.meta.per_page,
+                    total: codesQuery.data.meta.total,
+                    totalPages: codesQuery.data.meta.total_pages,
+                    pageSize: codesPageSize,
+                    pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
+                    onPageChange: setCodesPage,
+                    onPageSizeChange: (next) => {
+                      setCodesPageSize(next);
+                      setCodesPage(1);
+                    },
+                  }
+                : undefined
+            }
+          />
+        </div>
       ) : null}
 
       {/* Tab 3: Usages */}
       {tab === 'usages' ? (
-        <DataTable
-          data={usagesQuery.data?.items ?? []}
-          columns={usageColumns}
-          rowKey={(u) => u.id}
-          loading={usagesQuery.isLoading}
-          searchable
-          searchValue={usagesSearch}
-          onSearchChange={(q) => {
-            setUsagesSearch(q);
-            setUsagesPage(1);
-          }}
-          searchPlaceholder={t('gc.searchUsages')}
-          emptyTitle={t('gc.emptyUsages')}
-          pagination={
-            usagesQuery.data
-              ? {
-                  page: usagesPage,
-                  perPage: usagesQuery.data.meta.per_page,
-                  total: usagesQuery.data.meta.total,
-                  totalPages: usagesQuery.data.meta.total_pages,
-                  pageSize: usagesPageSize,
-                  pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
-                  onPageChange: setUsagesPage,
-                  onPageSizeChange: (next) => {
-                    setUsagesPageSize(next);
-                    setUsagesPage(1);
-                  },
+        <div className="space-y-3">
+          <div className="relative max-w-sm">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+            <input
+              type="text"
+              value={usagesSearchInput}
+              onChange={(e) => setUsagesSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  setUsagesSearch(usagesSearchInput);
+                  setUsagesPage(1);
                 }
-              : undefined
-          }
-        />
+              }}
+              placeholder={t('gc.searchUsages')}
+              className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] pl-9 pr-8 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/80 transition-colors focus:border-[var(--ink-primary)]/45 focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/15"
+            />
+            {usagesSearchInput ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setUsagesSearchInput('');
+                  setUsagesSearch('');
+                  setUsagesPage(1);
+                }}
+                aria-label={t('common.clearSearch')}
+                className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
+          </div>
+
+          <DataTable
+            data={usagesQuery.data?.items ?? []}
+            columns={usageColumns}
+            rowKey={(u) => u.id}
+            loading={usagesQuery.isLoading}
+            emptyTitle={t('gc.emptyUsages')}
+            pagination={
+              usagesQuery.data
+                ? {
+                    page: usagesPage,
+                    perPage: usagesQuery.data.meta.per_page,
+                    total: usagesQuery.data.meta.total,
+                    totalPages: usagesQuery.data.meta.total_pages,
+                    pageSize: usagesPageSize,
+                    pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
+                    onPageChange: setUsagesPage,
+                    onPageSizeChange: (next) => {
+                      setUsagesPageSize(next);
+                      setUsagesPage(1);
+                    },
+                  }
+                : undefined
+            }
+          />
+        </div>
       ) : null}
 
       {/* Tab 4: Statistics */}
@@ -973,19 +1110,23 @@ export function GiftCardsPage() {
             <Button variant="outline" onClick={() => setTplModalOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button loading={saveTplMut.isPending} onClick={handleSaveTemplate}>
+            <Button loading={saveTplMut.isPending} onClick={() => handleSaveTemplate()}>
               {t('gc.saveTplBtn')}
             </Button>
           </>
         }
       >
-        <div className="space-y-5">
+        <form onSubmit={handleSaveTemplate} className="space-y-5">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Input
               label={t('gc.tplName')}
               required
               value={tplName}
-              onChange={(e) => setTplName(e.target.value)}
+              error={tplErrors.tplName}
+              onChange={(e) => {
+                setTplName(e.target.value);
+                setTplErrors((prev) => ({ ...prev, tplName: '' }));
+              }}
             />
             <Select
               label={t('gc.cardType')}
@@ -1089,7 +1230,11 @@ export function GiftCardsPage() {
                 label={t('gc.mysteryPoolLabel')}
                 rows={5}
                 value={randomPoolText}
-                onChange={(e) => setRandomPoolText(e.target.value)}
+                error={tplErrors.randomPool}
+                onChange={(e) => {
+                  setRandomPoolText(e.target.value);
+                  setTplErrors((prev) => ({ ...prev, randomPool: '' }));
+                }}
                 className="font-mono text-xs"
               />
             ) : null}
@@ -1167,7 +1312,8 @@ export function GiftCardsPage() {
           </div>
 
           <Switch checked={tplStatus} onChange={setTplStatus} label={t('gc.tplEnabled')} />
-        </div>
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
       {/* Generate Codes Modal */}
@@ -1184,13 +1330,18 @@ export function GiftCardsPage() {
             <Button
               loading={genCodesMut.isPending}
               onClick={() => {
-                if (!genTplId) {
-                  toast.error(t('gc.selectTplRequired'));
+                const errs: Record<string, string> = {};
+                if (!genTplId) errs.tpl = t('gc.selectTplRequired');
+                const qty = Number(genCount);
+                if (!Number.isInteger(qty) || qty < 1 || qty > 1000) errs.qty = t('gc.qtyInvalid');
+                if (Object.keys(errs).length > 0) {
+                  setGenErrors(errs);
                   return;
                 }
+                setGenErrors({});
                 genCodesMut.mutate({
                   template_id: Number(genTplId),
-                  count: Math.max(1, Number(genCount) || 1),
+                  count: qty,
                   prefix: genPrefix.trim() || undefined,
                   expires_hours: genExpiresHours.trim() ? Number(genExpiresHours) : null,
                   max_usage: Math.max(1, Number(genMaxUsage) || 1),
@@ -1202,12 +1353,37 @@ export function GiftCardsPage() {
           </>
         }
       >
-        <div className="space-y-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const errs: Record<string, string> = {};
+            if (!genTplId) errs.tpl = t('gc.selectTplRequired');
+            const qty = Number(genCount);
+            if (!Number.isInteger(qty) || qty < 1 || qty > 1000) errs.qty = t('gc.qtyInvalid');
+            if (Object.keys(errs).length > 0) {
+              setGenErrors(errs);
+              return;
+            }
+            setGenErrors({});
+            genCodesMut.mutate({
+              template_id: Number(genTplId),
+              count: qty,
+              prefix: genPrefix.trim() || undefined,
+              expires_hours: genExpiresHours.trim() ? Number(genExpiresHours) : null,
+              max_usage: Math.max(1, Number(genMaxUsage) || 1),
+            });
+          }}
+          className="space-y-4"
+        >
           <Select
             label={t('gc.colTemplate')}
             required
             value={genTplId}
-            onChange={(e) => setGenTplId(e.target.value)}
+            error={genErrors.tpl}
+            onChange={(e) => {
+              setGenTplId(e.target.value);
+              setGenErrors((prev) => ({ ...prev, tpl: '' }));
+            }}
             options={(templatesQuery.data ?? []).map((tpl) => ({
               value: String(tpl.id),
               label: tpl.name,
@@ -1219,7 +1395,11 @@ export function GiftCardsPage() {
             min={1}
             max={1000}
             value={genCount}
-            onChange={(e) => setGenCount(e.target.value)}
+            error={genErrors.qty}
+            onChange={(e) => {
+              setGenCount(e.target.value);
+              setGenErrors((prev) => ({ ...prev, qty: '' }));
+            }}
           />
           <Input
             label={t('gc.codePrefix')}
@@ -1240,7 +1420,8 @@ export function GiftCardsPage() {
             value={genMaxUsage}
             onChange={(e) => setGenMaxUsage(e.target.value)}
           />
-        </div>
+          <button type="submit" className="hidden" aria-hidden="true" />
+        </form>
       </Modal>
 
       {/* Generated Codes Modal */}

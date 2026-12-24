@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -43,8 +44,9 @@ func NewNodeWSHandler(
 		syncSvc:   syncSvc,
 		responder: responder,
 		upgrader: websocket.Upgrader{
-			ReadBufferSize:  8192,
-			WriteBufferSize: 8192,
+			HandshakeTimeout: 10 * time.Second,
+			ReadBufferSize:   8192,
+			WriteBufferSize:  8192,
 			CheckOrigin: func(r *http.Request) bool {
 				// Authenticated node/machine daemons do not carry browser Origin headers;
 				// authentication is strictly enforced before Upgrade is ever called.

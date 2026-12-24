@@ -100,6 +100,11 @@ func (m *SMTPMailer) sendInternal(ctx context.Context, cfg Config, msg Message) 
 	if err := validateHeaderValue("from", fromAddr); err != nil {
 		return err
 	}
+	if cfg.FromName != "" {
+		if err := validateHeaderValue("from_name", cfg.FromName); err != nil {
+			return err
+		}
+	}
 	if len(msg.To) == 0 {
 		return errors.New("at least one recipient is required")
 	}
@@ -213,22 +218,34 @@ func (m *SMTPMailer) sendInternal(ctx context.Context, cfg Config, msg Message) 
 }
 
 // BuildMessage constructs a standards-compliant RFC 5322 MIME email payload.
+// All header fields are defensively scrubbed of CR/LF/NUL to guarantee zero SMTP header injection.
 func BuildMessage(fromAddr, fromName string, recipients []string, msg Message) []byte {
 	var buf bytes.Buffer
 
-	fromHeader := fromAddr
-	if strings.TrimSpace(fromName) != "" {
-		fromHeader = fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("utf-8", strings.TrimSpace(fromName)), fromAddr)
+	safeFrom := stripHeaderCRLF(fromAddr)
+	safeFromName := stripHeaderCRLF(fromName)
+	safeSubject := stripHeaderCRLF(msg.Subject)
+	safeReplyTo := stripHeaderCRLF(msg.ReplyTo)
+	safeRecipients := make([]string, 0, len(recipients))
+	for _, r := range recipients {
+		if cleaned := stripHeaderCRLF(r); cleaned != "" {
+			safeRecipients = append(safeRecipients, cleaned)
+		}
+	}
+
+	fromHeader := safeFrom
+	if safeFromName != "" {
+		fromHeader = fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("utf-8", safeFromName), safeFrom)
 	}
 
 	buf.WriteString("From: " + fromHeader + "\r\n")
-	buf.WriteString("To: " + strings.Join(recipients, ", ") + "\r\n")
-	if strings.TrimSpace(msg.ReplyTo) != "" {
-		buf.WriteString("Reply-To: " + strings.TrimSpace(msg.ReplyTo) + "\r\n")
+	buf.WriteString("To: " + strings.Join(safeRecipients, ", ") + "\r\n")
+	if safeReplyTo != "" {
+		buf.WriteString("Reply-To: " + safeReplyTo + "\r\n")
 	}
-	buf.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", msg.Subject) + "\r\n")
+	buf.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", safeSubject) + "\r\n")
 	buf.WriteString("Date: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\n")
-	buf.WriteString("Message-ID: <" + randomID() + "@" + extractDomain(fromAddr) + ">\r\n")
+	buf.WriteString("Message-ID: <" + randomID() + "@" + extractDomain(safeFrom) + ">\r\n")
 	buf.WriteString("MIME-Version: 1.0\r\n")
 
 	switch {
@@ -277,10 +294,19 @@ func SanitizeError(err error, secrets ...string) error {
 }
 
 func validateHeaderValue(field, val string) error {
-	if strings.ContainsAny(val, "\r\n") {
-		return fmt.Errorf("invalid %s header: contains newline", field)
+	if strings.ContainsAny(val, "\r\n\x00") {
+		return fmt.Errorf("invalid %s header: contains control characters", field)
 	}
 	return nil
+}
+
+func stripHeaderCRLF(val string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == 0 {
+			return -1
+		}
+		return r
+	}, val))
 }
 
 func selectAuth(client *smtp.Client, cfg Config) (smtp.Auth, error) {

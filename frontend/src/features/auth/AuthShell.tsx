@@ -1,7 +1,9 @@
 import { useEffect, type ReactNode } from 'react';
+import { cn } from '@/lib/cn';
 import { useT } from '@/i18n';
 import { useSessionStore } from '@/stores/session';
 import { BrandMark, LocaleSwitcher, ThemeSwitcher } from '@/components/layout/TopControls';
+import { sanitizeSafeUrl } from './redirect';
 
 export interface AuthShellProps {
   title?: string;
@@ -22,7 +24,7 @@ export function AuthShell({ title, subtitle, children, footer }: AuthShellProps)
   }, [bootstrap, loadBootstrap]);
 
   const brandName = bootstrap?.brand?.name || t('common.portal');
-  const bgUrl = bootstrap?.theme?.background_url;
+  const bgUrl = sanitizeSafeUrl(bootstrap?.theme?.background_url);
 
   return (
     <div
@@ -30,27 +32,36 @@ export function AuthShell({ title, subtitle, children, footer }: AuthShellProps)
       style={
         bgUrl
           ? {
-              backgroundImage: `linear-gradient(to bottom, rgba(9, 9, 11, 0.52), rgba(9, 9, 11, 0.72)), url(${bgUrl})`,
+              backgroundImage: `linear-gradient(to bottom, rgba(9, 9, 11, 0.56), rgba(9, 9, 11, 0.78)), url("${bgUrl}")`,
               backgroundSize: 'cover',
               backgroundPosition: 'center',
             }
           : undefined
       }
     >
-      <div className="fixed top-4 right-4 z-20 flex items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)]/90 p-1 backdrop-blur-md shadow-[var(--shadow-card)]">
+      <div className="fixed top-4 right-4 z-20 flex items-center gap-1 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)]/90 p-1 backdrop-blur-md shadow-[var(--shadow-card)]">
         <LocaleSwitcher />
         <ThemeSwitcher />
       </div>
 
-      <div className="w-full max-w-[400px]">
+      <div className="w-full max-w-[412px]">
         <div className="mb-7 flex flex-col items-center text-center">
-          <BrandMark name={brandName} logoUrl={bootstrap?.brand?.logo_url} />
+          <div className={cn(bgUrl ? 'rounded-xl bg-[var(--surface-card)]/90 px-3.5 py-2 backdrop-blur-md shadow-[var(--shadow-card)]' : '')}>
+            <BrandMark name={brandName} logoUrl={bootstrap?.brand?.logo_url} />
+          </div>
           {bootstrap?.brand?.tagline ? (
-            <p className="mt-2 text-xs text-[var(--ink-muted)]">{bootstrap.brand.tagline}</p>
+            <p
+              className={cn(
+                'mt-2.5 text-xs',
+                bgUrl ? 'text-zinc-200' : 'text-[var(--ink-muted)]',
+              )}
+            >
+              {bootstrap.brand.tagline}
+            </p>
           ) : null}
         </div>
 
-        <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-6 shadow-[var(--shadow-elevated)] sm:p-7">
+        <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-6 shadow-[var(--shadow-elevated)] sm:p-7">
           {title || subtitle ? (
             <div className="mb-6">
               {title ? (
@@ -67,7 +78,14 @@ export function AuthShell({ title, subtitle, children, footer }: AuthShellProps)
         </div>
 
         {footer ? (
-          <div className="mt-5 text-center text-xs text-[var(--ink-secondary)]">{footer}</div>
+          <div
+            className={cn(
+              'mt-5 text-center text-xs',
+              bgUrl ? 'text-zinc-200 [&_a]:text-white' : 'text-[var(--ink-secondary)]',
+            )}
+          >
+            {footer}
+          </div>
         ) : null}
       </div>
     </div>

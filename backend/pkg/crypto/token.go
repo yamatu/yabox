@@ -134,12 +134,13 @@ func ParseSanctumToken(raw string) (id uint64, plain string, hasID bool) {
 	return parsedID, s[pipe+1:], true
 }
 
-// ConstantTimeEqual compares two strings in constant time.
+// ConstantTimeEqual compares two strings in constant time without leaking length via early exit.
 func ConstantTimeEqual(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+	ha := sha256.Sum256([]byte(a))
+	hb := sha256.Sum256([]byte(b))
+	hashMatch := subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
+	rawMatch := subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+	return hashMatch && rawMatch
 }
 
 // JWTClaims holds standard Yabox HS256 JWT payload fields.
