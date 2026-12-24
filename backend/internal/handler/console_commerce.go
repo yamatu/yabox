@@ -247,7 +247,7 @@ func (h *ConsoleCommerceHandler) DeletePlan(c *gin.Context) {
 // --- Orders ---
 
 func (h *ConsoleCommerceHandler) ListOrders(c *gin.Context) {
-	params, err := database.ParsePageParams(c, 20, 100)
+	params, err := database.ParsePageParams(c, database.DefaultPerPage, database.AdminMaxPerPage)
 	if err != nil {
 		writeErr(c, err)
 		return
@@ -289,7 +289,8 @@ func (h *ConsoleCommerceHandler) ListOrders(c *gin.Context) {
 	}
 
 	out := h.hydrateConsoleOrders(ctx, orders)
-	resp.Paginated(c, out, params.Page, params.PerPage, total)
+	page, perPage := params.EffectiveMeta(total)
+	resp.Paginated(c, out, page, perPage, total)
 }
 
 func (h *ConsoleCommerceHandler) GetOrderDetail(c *gin.Context) {
@@ -415,24 +416,28 @@ func (h *ConsoleCommerceHandler) hydrateConsoleOrders(ctx interface{ Deadline() 
 		planIDs = append(planIDs, o.PlanID)
 	}
 	emailMap := map[int64]string{}
-	var users []struct {
-		ID    int64
-		Email string
-	}
-	_ = h.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", userIDs).Scan(&users).Error
-	for _, u := range users {
-		emailMap[u.ID] = u.Email
-	}
+	forEachIDChunk(userIDs, 500, func(chunk []int64) {
+		var users []struct {
+			ID    int64
+			Email string
+		}
+		_ = h.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", chunk).Scan(&users).Error
+		for _, u := range users {
+			emailMap[u.ID] = u.Email
+		}
+	})
 
 	planMap := map[int64]string{}
-	var plans []struct {
-		ID   int64
-		Name string
-	}
-	_ = h.db.WithContext(ctx).Model(&model.Plan{}).Select("id, name").Where("id IN ?", planIDs).Scan(&plans).Error
-	for _, p := range plans {
-		planMap[p.ID] = p.Name
-	}
+	forEachIDChunk(planIDs, 500, func(chunk []int64) {
+		var plans []struct {
+			ID   int64
+			Name string
+		}
+		_ = h.db.WithContext(ctx).Model(&model.Plan{}).Select("id, name").Where("id IN ?", chunk).Scan(&plans).Error
+		for _, p := range plans {
+			planMap[p.ID] = p.Name
+		}
+	})
 
 	out := make([]gin.H, 0, len(orders))
 	for _, o := range orders {
@@ -473,7 +478,7 @@ func formatConsoleOrder(o model.Order, userEmail, planName string) gin.H {
 // --- Vouchers / Coupons ---
 
 func (h *ConsoleCommerceHandler) ListVouchers(c *gin.Context) {
-	params, err := database.ParsePageParams(c, 20, 100)
+	params, err := database.ParsePageParams(c, database.DefaultPerPage, database.AdminMaxPerPage)
 	if err != nil {
 		writeErr(c, err)
 		return
@@ -498,25 +503,28 @@ func (h *ConsoleCommerceHandler) ListVouchers(c *gin.Context) {
 		for i, cp := range coupons {
 			ids[i] = cp.ID
 		}
-		var rows []struct {
-			CouponID int64
-			Cnt      int64
-		}
-		_ = h.db.WithContext(ctx).Model(&model.Order{}).
-			Select("coupon_id, COUNT(*) as cnt").
-			Where("coupon_id IN ? AND status NOT IN ?", ids, []int{model.OrderStatusCancelled}).
-			Group("coupon_id").
-			Scan(&rows).Error
-		for _, r := range rows {
-			usedCounts[r.CouponID] = r.Cnt
-		}
+		forEachIDChunk(ids, 500, func(chunk []int64) {
+			var rows []struct {
+				CouponID int64
+				Cnt      int64
+			}
+			_ = h.db.WithContext(ctx).Model(&model.Order{}).
+				Select("coupon_id, COUNT(*) as cnt").
+				Where("coupon_id IN ? AND status NOT IN ?", chunk, []int{model.OrderStatusCancelled}).
+				Group("coupon_id").
+				Scan(&rows).Error
+			for _, r := range rows {
+				usedCounts[r.CouponID] = r.Cnt
+			}
+		})
 	}
 
 	out := make([]gin.H, 0, len(coupons))
 	for _, cp := range coupons {
 		out = append(out, formatConsoleVoucher(cp, usedCounts[cp.ID]))
 	}
-	resp.Paginated(c, out, params.Page, params.PerPage, total)
+	page, perPage := params.EffectiveMeta(total)
+	resp.Paginated(c, out, page, perPage, total)
 }
 
 type voucherSavePayload struct {
@@ -749,7 +757,7 @@ func (h *ConsoleCommerceHandler) DeleteCardTemplate(c *gin.Context) {
 }
 
 func (h *ConsoleCommerceHandler) ListCardCodes(c *gin.Context) {
-	page, perPage := parsePageArgs(c, 20)
+	page, perPage, all := parseAdminPageArgs(c, database.DefaultPerPage)
 	tplID, ok := parseOptionalInt64Query(c, "template_id")
 	if !ok {
 		return
@@ -773,7 +781,7 @@ func (h *ConsoleCommerceHandler) ListCardCodes(c *gin.Context) {
 		}
 		out = append(out, formatConsoleCardCode(item))
 	}
-	resp.Paginated(c, out, page, perPage, total)
+	resp.Paginated(c, out, page, effectivePerPage(perPage, all, total), total)
 }
 
 func (h *ConsoleCommerceHandler) GenerateCardCodes(c *gin.Context) {
@@ -873,7 +881,7 @@ func (h *ConsoleCommerceHandler) ExportCardCodes(c *gin.Context) {
 }
 
 func (h *ConsoleCommerceHandler) ListCardUsages(c *gin.Context) {
-	page, perPage := parsePageArgs(c, 20)
+	page, perPage, all := parseAdminPageArgs(c, database.DefaultPerPage)
 	tplID, ok := parseOptionalInt64Query(c, "template_id")
 	if !ok {
 		return
@@ -898,14 +906,16 @@ func (h *ConsoleCommerceHandler) ListCardUsages(c *gin.Context) {
 		for i, u := range items {
 			ids[i] = u.ID
 		}
-		var rawUsages []struct {
-			ID        int64
-			IPAddress *string
-		}
-		_ = h.db.WithContext(ctx).Model(&model.GiftCardUsage{}).Select("id, ip_address").Where("id IN ?", ids).Scan(&rawUsages).Error
-		for _, r := range rawUsages {
-			ipMap[r.ID] = r.IPAddress
-		}
+		forEachIDChunk(ids, 500, func(chunk []int64) {
+			var rawUsages []struct {
+				ID        int64
+				IPAddress *string
+			}
+			_ = h.db.WithContext(ctx).Model(&model.GiftCardUsage{}).Select("id, ip_address").Where("id IN ?", chunk).Scan(&rawUsages).Error
+			for _, r := range rawUsages {
+				ipMap[r.ID] = r.IPAddress
+			}
+		})
 	}
 
 	out := make([]gin.H, 0, len(items))
@@ -929,7 +939,7 @@ func (h *ConsoleCommerceHandler) ListCardUsages(c *gin.Context) {
 			"created_at":         u.CreatedAt,
 		})
 	}
-	resp.Paginated(c, out, page, perPage, total)
+	resp.Paginated(c, out, page, effectivePerPage(perPage, all, total), total)
 }
 
 func (h *ConsoleCommerceHandler) GetCardStats(c *gin.Context) {
@@ -1210,7 +1220,7 @@ func (h *ConsoleCommerceHandler) MetricsTrafficRank(c *gin.Context) {
 }
 
 func (h *ConsoleCommerceHandler) MetricsUserTraffic(c *gin.Context) {
-	page, perPage := parsePageArgs(c, 20)
+	page, perPage, all := parseAdminPageArgs(c, database.DefaultPerPage)
 	userID, ok := parseOptionalInt64Query(c, "user_id")
 	if !ok {
 		return
@@ -1230,5 +1240,5 @@ func (h *ConsoleCommerceHandler) MetricsUserTraffic(c *gin.Context) {
 			"total":       r.U + r.D,
 		})
 	}
-	resp.Paginated(c, out, page, perPage, total)
+	resp.Paginated(c, out, page, effectivePerPage(perPage, all, total), total)
 }

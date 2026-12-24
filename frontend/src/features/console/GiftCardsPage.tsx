@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Area,
   AreaChart,
@@ -46,6 +46,7 @@ import {
   CardHeader,
   CardTitle,
   ConfirmDialog,
+  DEFAULT_PAGE_SIZE_OPTIONS,
   DataTable,
   Input,
   Modal,
@@ -57,6 +58,7 @@ import {
   formatBytes,
   formatCents,
   formatDateTime,
+  usePersistedPageSize,
   type DataTableColumn,
 } from '@/components/ui';
 import type { GiftCardCodeStatus, GiftCardType } from '@/types/common';
@@ -138,6 +140,7 @@ export function GiftCardsPage() {
 
   // Codes state
   const [codesPage, setCodesPage] = useState(1);
+  const [codesPageSize, setCodesPageSize] = usePersistedPageSize('console.pageSize.gcCodes', 20);
   const [codesTplFilter, setCodesTplFilter] = useState('');
   const [codesStatusFilter, setCodesStatusFilter] = useState('');
   const [codesSearch, setCodesSearch] = useState('');
@@ -152,6 +155,7 @@ export function GiftCardsPage() {
 
   // Usages state
   const [usagesPage, setUsagesPage] = useState(1);
+  const [usagesPageSize, setUsagesPageSize] = usePersistedPageSize('console.pageSize.gcUsages', 20);
   const [usagesSearch, setUsagesSearch] = useState('');
   const [usageDetail, setUsageDetail] = useState<ConsoleGiftCardUsageDTO | null>(null);
 
@@ -165,25 +169,35 @@ export function GiftCardsPage() {
     queryFn: getGiftCardTemplates,
   });
   const codesQuery = useQuery({
-    queryKey: ['console', 'gc-codes', codesPage, codesTplFilter, codesStatusFilter, codesSearch],
+    queryKey: [
+      'console',
+      'gc-codes',
+      codesPage,
+      codesPageSize,
+      codesTplFilter,
+      codesStatusFilter,
+      codesSearch,
+    ],
     queryFn: () =>
       getGiftCardCodes({
         page: codesPage,
-        per_page: 20,
+        per_page: codesPageSize,
         template_id: codesTplFilter,
         status: codesStatusFilter,
         q: codesSearch.trim() || undefined,
       }),
+    placeholderData: keepPreviousData,
     enabled: tab === 'codes',
   });
   const usagesQuery = useQuery({
-    queryKey: ['console', 'gc-usages', usagesPage, usagesSearch],
+    queryKey: ['console', 'gc-usages', usagesPage, usagesPageSize, usagesSearch],
     queryFn: () =>
       getGiftCardUsages({
         page: usagesPage,
-        per_page: 20,
+        per_page: usagesPageSize,
         q: usagesSearch.trim() || undefined,
       }),
+    placeholderData: keepPreviousData,
     enabled: tab === 'usages',
   });
   const statsQuery = useQuery({
@@ -728,7 +742,14 @@ export function GiftCardsPage() {
                   page: codesPage,
                   perPage: codesQuery.data.meta.per_page,
                   total: codesQuery.data.meta.total,
+                  totalPages: codesQuery.data.meta.total_pages,
+                  pageSize: codesPageSize,
+                  pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
                   onPageChange: setCodesPage,
+                  onPageSizeChange: (next) => {
+                    setCodesPageSize(next);
+                    setCodesPage(1);
+                  },
                 }
               : undefined
           }
@@ -790,7 +811,14 @@ export function GiftCardsPage() {
                   page: usagesPage,
                   perPage: usagesQuery.data.meta.per_page,
                   total: usagesQuery.data.meta.total,
+                  totalPages: usagesQuery.data.meta.total_pages,
+                  pageSize: usagesPageSize,
+                  pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
                   onPageChange: setUsagesPage,
+                  onPageSizeChange: (next) => {
+                    setUsagesPageSize(next);
+                    setUsagesPage(1);
+                  },
                 }
               : undefined
           }

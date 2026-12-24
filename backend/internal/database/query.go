@@ -30,13 +30,43 @@ type FilterRule struct {
 	Logic string `json:"logic,omitempty"` // "and" (default) | "or"
 }
 
+const (
+	// DefaultPerPage is the standard default page size when callers omit per_page.
+	DefaultPerPage = 20
+	// DefaultMaxPerPage is the default upper bound for standard paginated queries.
+	DefaultMaxPerPage = 1000
+	// AdminMaxPerPage is the upper bound for Operator Console list queries (including per_page=all).
+	AdminMaxPerPage = 5000
+)
+
 // PageParams holds parsed pagination, search, filter, and sort inputs.
 type PageParams struct {
 	Page    int
 	PerPage int
+	All     bool
 	Query   string
 	Sort    string
 	Filters []FilterRule
+}
+
+// EffectiveMeta resolves the normalized (page, perPage) metadata to pass to resp.Paginated.
+// When All is true and total fits within PerPage, perPage equals total so total_pages == 1.
+func (p PageParams) EffectiveMeta(total int64) (int, int) {
+	page := p.Page
+	if page < 1 {
+		page = 1
+	}
+	perPage := p.PerPage
+	if perPage < 1 {
+		perPage = DefaultPerPage
+	}
+	if p.All {
+		page = 1
+		if total > 0 && total < int64(perPage) {
+			perPage = int(total)
+		}
+	}
+	return page, perPage
 }
 
 // QueryConfig defines the strict per-endpoint SQL allowlists so arbitrary user-supplied
@@ -46,17 +76,18 @@ type QueryConfig struct {
 	AllowedSorts   map[string]string // api field -> safe SQL column expression
 	SearchColumns  []string          // safe SQL column names searched by `q`
 	DefaultSort    string            // e.g. "id DESC"
-	DefaultPerPage int               // defaults to 20
-	MaxPerPage     int               // defaults to 100
+	DefaultPerPage int               // defaults to DefaultPerPage (20)
+	MaxPerPage     int               // defaults to DefaultMaxPerPage (1000)
 }
 
 // ParsePageParams extracts and validates standard pagination, search, sort, and filter query parameters.
+// Supports per_page=all and per_page=0 to fetch all rows (capped at maxPerPage) on page 1.
 func ParsePageParams(c *gin.Context, defaultPerPage, maxPerPage int) (PageParams, error) {
 	if defaultPerPage <= 0 {
-		defaultPerPage = 20
+		defaultPerPage = DefaultPerPage
 	}
 	if maxPerPage <= 0 {
-		maxPerPage = 100
+		maxPerPage = DefaultMaxPerPage
 	}
 
 	page := 1
@@ -67,8 +98,13 @@ func ParsePageParams(c *gin.Context, defaultPerPage, maxPerPage int) (PageParams
 	}
 
 	perPage := defaultPerPage
-	if raw := strings.TrimSpace(c.Query("per_page")); raw != "" {
-		if pp, err := strconv.Atoi(raw); err == nil && pp > 0 {
+	all := false
+	if raw := strings.ToLower(strings.TrimSpace(c.Query("per_page"))); raw != "" {
+		if raw == "all" || raw == "0" {
+			all = true
+			page = 1
+			perPage = maxPerPage
+		} else if pp, err := strconv.Atoi(raw); err == nil && pp > 0 {
 			perPage = pp
 		}
 	}
@@ -79,6 +115,7 @@ func ParsePageParams(c *gin.Context, defaultPerPage, maxPerPage int) (PageParams
 	params := PageParams{
 		Page:    page,
 		PerPage: perPage,
+		All:     all,
 		Query:   strings.TrimSpace(c.Query("q")),
 		Sort:    strings.TrimSpace(c.Query("sort")),
 	}
@@ -150,7 +187,8 @@ func ApplySort(db *gorm.DB, sortExpr string, allowed map[string]string, defaultS
 	}
 
 	parts := strings.Split(trimmed, ",")
-	orderClauses := make([]string, 0, len(parts))
+	orderClauses := make([]string, 0, len(parts)+1)
+	sortedByID := false
 
 	for _, rawPart := range parts {
 		part := strings.TrimSpace(rawPart)
@@ -176,6 +214,9 @@ func ApplySort(db *gorm.DB, sortExpr string, allowed map[string]string, defaultS
 		if !ok || strings.TrimSpace(col) == "" {
 			return nil, fmt.Errorf("%w: %q", ErrInvalidSortField, field)
 		}
+		if field == "id" {
+			sortedByID = true
+		}
 		orderClauses = append(orderClauses, col+" "+dir)
 	}
 
@@ -184,6 +225,17 @@ func ApplySort(db *gorm.DB, sortExpr string, allowed map[string]string, defaultS
 			return db.Order(defaultSort), nil
 		}
 		return db, nil
+	}
+	// Deterministic tie-breaker on primary key `id` prevents duplicate/skipped rows across pages
+	// when sorting on non-unique columns (e.g., created_at, balance, plan_id, expired_at).
+	if !sortedByID {
+		if idCol, ok := allowed["id"]; ok && strings.TrimSpace(idCol) != "" {
+			tieDir := "DESC"
+			if strings.Contains(strings.ToUpper(defaultSort), "ID ASC") {
+				tieDir = "ASC"
+			}
+			orderClauses = append(orderClauses, idCol+" "+tieDir)
+		}
 	}
 	return db.Order(strings.Join(orderClauses, ", ")), nil
 }
@@ -210,21 +262,26 @@ func ApplySearch(db *gorm.DB, query string, columns []string) *gorm.DB {
 // Paginate applies search, allowlisted filters, count, allowlisted sort, and offset/limit pagination.
 func Paginate[T any](db *gorm.DB, params PageParams, cfg QueryConfig) ([]T, int64, error) {
 	if cfg.DefaultPerPage <= 0 {
-		cfg.DefaultPerPage = 20
+		cfg.DefaultPerPage = DefaultPerPage
 	}
 	if cfg.MaxPerPage <= 0 {
-		cfg.MaxPerPage = 100
+		cfg.MaxPerPage = DefaultMaxPerPage
 	}
 	page := params.Page
 	if page < 1 {
 		page = 1
 	}
 	perPage := params.PerPage
-	if perPage < 1 {
-		perPage = cfg.DefaultPerPage
-	}
-	if perPage > cfg.MaxPerPage {
+	if params.All {
+		page = 1
 		perPage = cfg.MaxPerPage
+	} else {
+		if perPage < 1 {
+			perPage = cfg.DefaultPerPage
+		}
+		if perPage > cfg.MaxPerPage {
+			perPage = cfg.MaxPerPage
+		}
 	}
 
 	var modelInstance T
@@ -238,18 +295,25 @@ func Paginate[T any](db *gorm.DB, params PageParams, cfg QueryConfig) ([]T, int6
 	}
 
 	var total int64
-	if err := q.Count(&total).Error; err != nil {
+	if err := q.Session(&gorm.Session{}).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
-	q, err = ApplySort(q, params.Sort, cfg.AllowedSorts, cfg.DefaultSort)
+	listQ, err := ApplySort(q.Session(&gorm.Session{}), params.Sort, cfg.AllowedSorts, cfg.DefaultSort)
 	if err != nil {
 		return nil, 0, err
 	}
 
+	if total == 0 {
+		return make([]T, 0), 0, nil
+	}
+	if params.All && total < int64(perPage) {
+		perPage = int(total)
+	}
+
 	offset := (page - 1) * perPage
 	items := make([]T, 0)
-	if err := q.Offset(offset).Limit(perPage).Find(&items).Error; err != nil {
+	if err := listQ.Offset(offset).Limit(perPage).Find(&items).Error; err != nil {
 		return nil, 0, err
 	}
 

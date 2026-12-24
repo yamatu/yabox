@@ -206,11 +206,19 @@ func (h *NodeHandler) serveHandshake(c *gin.Context, defaultWSPath string) {
 		wsURL = strings.TrimSpace(h.settings.GetString(ctx, "server_ws_url", ""))
 	}
 	if wsURL == "" {
-		scheme := "ws"
-		if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
-			scheme = "wss"
+		origin := buildRequestOrigin(c)
+		switch {
+		case strings.HasPrefix(origin, "https://"):
+			wsURL = "wss://" + strings.TrimPrefix(origin, "https://") + defaultWSPath
+		case strings.HasPrefix(origin, "http://"):
+			wsURL = "ws://" + strings.TrimPrefix(origin, "http://") + defaultWSPath
+		default:
+			scheme := "ws"
+			if isHTTPSRequest(c) {
+				scheme = "wss"
+			}
+			wsURL = scheme + "://" + c.Request.Host + defaultWSPath
 		}
-		wsURL = scheme + "://" + c.Request.Host + defaultWSPath
 	}
 
 	c.JSON(http.StatusOK, gin.H{

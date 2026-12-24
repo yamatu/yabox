@@ -38,8 +38,8 @@ func CouponQueryConfig() database.QueryConfig {
 		},
 		SearchColumns:  []string{"code", "name"},
 		DefaultSort:    "id DESC",
-		DefaultPerPage: 20,
-		MaxPerPage:     100,
+		DefaultPerPage: database.DefaultPerPage,
+		MaxPerPage:     database.AdminMaxPerPage,
 	}
 }
 

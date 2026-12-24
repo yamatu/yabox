@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   Ban,
@@ -15,6 +16,7 @@ import {
   KeyRound,
   LogIn,
   Mail,
+  MoreHorizontal,
   Plus,
   Receipt,
   RotateCcw,
@@ -47,6 +49,7 @@ import {
   Badge,
   Button,
   ConfirmDialog,
+  DEFAULT_PAGE_SIZE_OPTIONS,
   DataTable,
   Drawer,
   Input,
@@ -62,6 +65,7 @@ import {
   formatCents,
   formatDateTime,
   formatRelativeTime,
+  usePersistedPageSize,
   type DataTableColumn,
 } from '@/components/ui';
 import {
@@ -114,6 +118,22 @@ const FILTER_OP_KEYS: Array<{ value: FilterOperator; key: OpsTranslationKey }> =
   { value: 'notnull', key: 'users.op.notnull' },
 ];
 
+function resolveHandoffUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    try {
+      return new URL(trimmed, window.location.origin).toString();
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
 export interface UsersPageProps {
   defaultTab?: 'users' | 'resets';
 }
@@ -133,12 +153,19 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
 
   // Users query state
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePersistedPageSize('console.pageSize.users', 20);
   const [search, setSearch] = useState(searchParams.get('email') ?? '');
   const [sortKey, setSortKey] = useState('id');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [filters, setFilters] = useState<FilterRule[]>([]);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Array<string | number>>([]);
+  const [actionMenu, setActionMenu] = useState<{
+    user: ConsoleUserDTO;
+    top?: number;
+    bottom?: number;
+    right: number;
+  } | null>(null);
 
   // Edit User Drawer state
   const [editingUser, setEditingUser] = useState<ConsoleUserDTO | null>(null);
@@ -202,11 +229,67 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
 
   // Traffic Reset Logs Tab state
   const [resetLogsPage, setResetLogsPage] = useState(1);
+  const [resetLogsPageSize, setResetLogsPageSize] = usePersistedPageSize(
+    'console.pageSize.resetLogs',
+    20,
+  );
   const [resetLogsQueryText, setResetLogsQueryText] = useState('');
   const [resetLogsType, setResetLogsType] = useState('');
   const [resetLogsSource, setResetLogsSource] = useState('');
   const [resetLogsStart, setResetLogsStart] = useState('');
   const [resetLogsEnd, setResetLogsEnd] = useState('');
+
+  useEffect(() => {
+    if (!actionMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-row-action-menu], [data-row-action-trigger]')) {
+        return;
+      }
+      setActionMenu(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionMenu(null);
+    };
+    const handleDismiss = () => setActionMenu(null);
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleDismiss, true);
+    window.addEventListener('resize', handleDismiss);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleDismiss, true);
+      window.removeEventListener('resize', handleDismiss);
+    };
+  }, [actionMenu]);
+
+  useEffect(() => {
+    setActionMenu(null);
+  }, [tab, page, pageSize]);
+
+  const toggleRowActionMenu = (user: ConsoleUserDTO, trigger: HTMLButtonElement) => {
+    setActionMenu((prev) => {
+      if (prev?.user.id === user.id) return null;
+      const rect = trigger.getBoundingClientRect();
+      const estimatedMenuHeight = 290;
+      const openUp =
+        window.innerHeight - rect.bottom < estimatedMenuHeight && rect.top > estimatedMenuHeight;
+      const right = Math.max(8, window.innerWidth - rect.right);
+      if (openUp) {
+        return {
+          user,
+          bottom: Math.max(8, window.innerHeight - rect.top + 4),
+          right,
+        };
+      }
+      return {
+        user,
+        top: rect.bottom + 4,
+        right,
+      };
+    });
+  };
 
   const filterFieldOptions = useMemo(
     () => FILTER_FIELD_KEYS.map((f) => ({ value: f.value, label: t(f.key) })),
@@ -249,15 +332,16 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
   const plansQuery = useQuery({ queryKey: ['console', 'plans'], queryFn: getConsolePlans });
 
   const usersQuery = useQuery({
-    queryKey: ['console', 'users', page, search, sortKey, sortDir, filters],
+    queryKey: ['console', 'users', page, pageSize, search, sortKey, sortDir, filters],
     queryFn: () =>
       getConsoleUsers({
         page,
-        per_page: 20,
+        per_page: pageSize,
         q: search.trim() || undefined,
         sort: `${sortKey}:${sortDir}`,
         filter: filters.length > 0 ? filters : undefined,
       }),
+    placeholderData: keepPreviousData,
     enabled: tab === 'users',
   });
 
@@ -285,6 +369,7 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
       'console',
       'traffic-reset-logs',
       resetLogsPage,
+      resetLogsPageSize,
       resetLogsQueryText,
       resetLogsType,
       resetLogsSource,
@@ -294,13 +379,14 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     queryFn: () =>
       getTrafficResetLogs({
         page: resetLogsPage,
-        per_page: 20,
+        per_page: resetLogsPageSize,
         q: resetLogsQueryText.trim() || undefined,
         reset_type: resetLogsType || undefined,
         trigger_source: resetLogsSource || undefined,
         start_date: resetLogsStart || undefined,
         end_date: resetLogsEnd || undefined,
       }),
+    placeholderData: keepPreviousData,
     enabled: tab === 'resets',
   });
 
@@ -365,7 +451,7 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
   const impersonateMut = useMutation({
     mutationFn: async (u: ConsoleUserDTO) => {
       const res = await impersonateUser(u.id);
-      return { email: u.email, url: res.url };
+      return { email: u.email, url: resolveHandoffUrl(res.url) };
     },
     onSuccess: (res) => setImpersonateData(res),
     onError: (e) => showErrorToast(e, t('users.impersonateFailed')),
@@ -469,16 +555,25 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
       key: 'id',
       header: t('common.id'),
       sortable: true,
+      headerClassName: 'px-3',
+      className: 'px-3 whitespace-nowrap',
       render: (u) => <span className="font-mono text-xs font-semibold tabular-nums">#{u.id}</span>,
     },
     {
       key: 'email',
       header: t('users.colAccount'),
       sortable: true,
+      headerClassName: 'px-3',
+      className: 'px-3',
       render: (u) => (
         <div className="space-y-0.5">
           <div className="flex items-center gap-1.5">
-            <span className="font-medium text-[var(--ink-primary)]">{u.email}</span>
+            <span
+              className="max-w-[190px] truncate font-medium text-[var(--ink-primary)]"
+              title={u.email}
+            >
+              {u.email}
+            </span>
             {u.is_admin ? (
               <Badge variant="danger" size="sm">
                 {t('users.roleAdmin')}
@@ -490,7 +585,10 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             ) : null}
           </div>
           {u.remarks ? (
-            <div className="max-w-[200px] truncate text-[11px] text-[var(--ink-muted)]">
+            <div
+              className="max-w-[190px] truncate text-[11px] text-[var(--ink-muted)]"
+              title={u.remarks}
+            >
               {u.remarks}
             </div>
           ) : null}
@@ -500,6 +598,8 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     {
       key: 'status',
       header: t('users.colStatusOnline'),
+      headerClassName: 'px-3',
+      className: 'px-3 whitespace-nowrap',
       render: (u) => (
         <div className="space-y-1 text-xs">
           <Badge variant={u.banned ? 'danger' : 'success'} size="sm" dot>
@@ -516,26 +616,38 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
     {
       key: 'plan_id',
       header: t('users.colPlan'),
-      render: (u) => (
-        <div className="text-xs">
-          <div className="font-medium">
-            {u.plan_name || (u.plan_id ? `#${u.plan_id}` : t('common.none'))}
+      headerClassName: 'px-3',
+      className: 'px-3',
+      render: (u) => {
+        const planText = u.plan_name || (u.plan_id ? `#${u.plan_id}` : t('common.none'));
+        return (
+          <div className="text-xs">
+            <div className="max-w-[130px] truncate font-medium" title={planText}>
+              {planText}
+            </div>
+            {u.group_name ? (
+              <div
+                className="max-w-[130px] truncate text-[11px] text-[var(--ink-muted)]"
+                title={u.group_name}
+              >
+                {u.group_name}
+              </div>
+            ) : null}
           </div>
-          {u.group_name ? (
-            <div className="text-[11px] text-[var(--ink-muted)]">{u.group_name}</div>
-          ) : null}
-        </div>
-      ),
+        );
+      },
     },
     {
       key: 'traffic',
       header: t('users.colTraffic'),
+      headerClassName: 'px-3',
+      className: 'px-3',
       render: (u) => {
         const used = (u.u ?? 0) + (u.d ?? 0);
         const total = u.transfer_enable ?? 0;
         const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
         return (
-          <div className="min-w-[130px] space-y-1">
+          <div className="min-w-[120px] space-y-1">
             <div className="flex justify-between font-mono text-[11px] tabular-nums">
               <span>{formatBytes(used, 1)}</span>
               <span className="text-[var(--ink-muted)]">/ {formatBytes(total, 1)}</span>
@@ -556,6 +668,8 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
       key: 'expired_at',
       header: t('users.colExpires'),
       sortable: true,
+      headerClassName: 'px-3',
+      className: 'px-3 whitespace-nowrap',
       render: (u) => {
         if (!u.expired_at) {
           return (
@@ -583,6 +697,8 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
       key: 'balance',
       header: t('users.colWallet'),
       sortable: true,
+      headerClassName: 'px-3',
+      className: 'px-3 whitespace-nowrap',
       render: (u) => (
         <div className="font-mono text-xs tabular-nums">
           <div>{formatCents(u.balance, currency)}</div>
@@ -596,14 +712,17 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
       key: 'actions',
       header: t('common.actions'),
       align: 'right',
+      headerClassName: 'px-3',
+      className: 'px-3 whitespace-nowrap',
       render: (u) => (
-        <div className="flex flex-wrap items-center justify-end gap-0.5">
+        <div className="flex flex-nowrap items-center justify-end gap-0.5 whitespace-nowrap">
           <Button
             size="icon"
             variant="ghost"
             title={t('users.actEdit')}
+            aria-label={t('users.actEdit')}
             onClick={() => openEditDrawer(u)}
-            className="h-7 w-7"
+            className="h-7 w-7 shrink-0"
           >
             <Edit3 className="h-3.5 w-3.5" />
           </Button>
@@ -611,86 +730,20 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             size="icon"
             variant="ghost"
             title={t('users.actDetails')}
+            aria-label={t('users.actDetails')}
             onClick={() => setDetailUser(u)}
-            className="h-7 w-7"
+            className="h-7 w-7 shrink-0"
           >
             <Eye className="h-3.5 w-3.5" />
           </Button>
           <Button
             size="icon"
             variant="ghost"
-            title={t('users.actAssignOrder')}
-            onClick={() => {
-              setAssignUser(u);
-              setAssignPlanId(plansQuery.data?.[0] ? String(plansQuery.data[0].id) : '');
-              setAssignAmount('');
-            }}
-            className="h-7 w-7"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            title={t('users.actOrders')}
-            onClick={() => navigate(`${basePath}/orders?user_id=${u.id}`)}
-            className="h-7 w-7"
-          >
-            <Receipt className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            title={t('users.actInvitees')}
-            onClick={() => {
-              setFilters([{ field: 'invite_user_id', op: 'eq', value: u.id, logic: 'and' }]);
-              setPage(1);
-              toast.info(t('users.filteredInvitees', { email: u.email }));
-            }}
-            className="h-7 w-7"
-          >
-            <UsersIcon className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            title={t('users.actTrafficLogs')}
-            onClick={() => {
-              setTrafficUser(u);
-              setTrafficPage(1);
-            }}
-            className="h-7 w-7"
-          >
-            <Activity className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            title={t('users.actReset')}
-            onClick={() => {
-              setResetUser(u);
-              setResetModalTab('action');
-              setResetReason('');
-            }}
-            className="h-7 w-7"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            title={t('users.actRotate')}
-            onClick={() => setRotateTarget(u)}
-            className="h-7 w-7"
-          >
-            <KeyRound className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
             title={t('users.actImpersonate')}
+            aria-label={t('users.actImpersonate')}
+            loading={impersonateMut.isPending && impersonateMut.variables?.id === u.id}
             onClick={() => impersonateMut.mutate(u)}
-            className="h-7 w-7"
+            className="h-7 w-7 shrink-0"
           >
             <LogIn className="h-3.5 w-3.5" />
           </Button>
@@ -698,19 +751,24 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             size="icon"
             variant="ghost"
             title={u.banned ? t('users.actUnban') : t('users.actBan')}
+            aria-label={u.banned ? t('users.actUnban') : t('users.actBan')}
             onClick={() => quickBanMut.mutate({ id: u.id, banned: !u.banned })}
-            className={`h-7 w-7 ${u.banned ? 'text-emerald-600' : 'text-amber-600'}`}
+            className={`h-7 w-7 shrink-0 ${u.banned ? 'text-emerald-600' : 'text-amber-600'}`}
           >
             <Ban className="h-3.5 w-3.5" />
           </Button>
           <Button
             size="icon"
             variant="ghost"
-            title={t('users.actDelete')}
-            onClick={() => setDeleteTarget(u)}
-            className="h-7 w-7 text-rose-600"
+            data-row-action-trigger="true"
+            title={t('users.actMore')}
+            aria-label={t('users.actMore')}
+            aria-haspopup="menu"
+            aria-expanded={actionMenu?.user.id === u.id}
+            onClick={(e) => toggleRowActionMenu(u, e.currentTarget)}
+            className="h-7 w-7 shrink-0"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <MoreHorizontal className="h-3.5 w-3.5" />
           </Button>
         </div>
       ),
@@ -938,14 +996,25 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
                   {f.value !== undefined && f.value !== null ? String(f.value) : ''}
                   <button
                     type="button"
-                    onClick={() => setFilters((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => {
+                      setFilters((prev) => prev.filter((_, i) => i !== idx));
+                      setPage(1);
+                    }}
                     className="ml-0.5 cursor-pointer"
                   >
                     <X className="h-3 w-3" />
                   </button>
                 </Badge>
               ))}
-              <Button size="sm" variant="ghost" onClick={() => setFilters([])} className="h-6 px-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setFilters([]);
+                  setPage(1);
+                }}
+                className="h-6 px-2"
+              >
                 {t('common.clearAll')}
               </Button>
             </div>
@@ -972,6 +1041,7 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
             onSortChange={(k, d) => {
               setSortKey(k);
               setSortDir(d);
+              setPage(1);
             }}
             pagination={
               usersQuery.data
@@ -979,7 +1049,14 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
                     page,
                     perPage: usersQuery.data.meta.per_page,
                     total: usersQuery.data.meta.total,
+                    totalPages: usersQuery.data.meta.total_pages,
+                    pageSize,
+                    pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
                     onPageChange: setPage,
+                    onPageSizeChange: (next) => {
+                      setPageSize(next);
+                      setPage(1);
+                    },
                   }
                 : undefined
             }
@@ -1005,7 +1082,14 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
                   page: resetLogsPage,
                   perPage: resetLogsQuery.data.meta.per_page,
                   total: resetLogsQuery.data.meta.total,
+                  totalPages: resetLogsQuery.data.meta.total_pages,
+                  pageSize: resetLogsPageSize,
+                  pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
                   onPageChange: setResetLogsPage,
+                  onPageSizeChange: (next) => {
+                    setResetLogsPageSize(next);
+                    setResetLogsPage(1);
+                  },
                 }
               : undefined
           }
@@ -1049,13 +1133,19 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
               <Input
                 type="date"
                 value={resetLogsStart}
-                onChange={(e) => setResetLogsStart(e.target.value)}
+                onChange={(e) => {
+                  setResetLogsStart(e.target.value);
+                  setResetLogsPage(1);
+                }}
                 className="h-9 text-xs"
               />
               <Input
                 type="date"
                 value={resetLogsEnd}
-                onChange={(e) => setResetLogsEnd(e.target.value)}
+                onChange={(e) => {
+                  setResetLogsEnd(e.target.value);
+                  setResetLogsPage(1);
+                }}
                 className="h-9 text-xs"
               />
             </>
@@ -1909,6 +1999,125 @@ export function UsersPage({ defaultTab = 'users' }: UsersPageProps) {
         variant="danger"
         loading={batchBanMut.isPending}
       />
+
+      {actionMenu && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              data-row-action-menu="true"
+              role="menu"
+              style={{
+                position: 'fixed',
+                right: actionMenu.right,
+                ...(actionMenu.top !== undefined ? { top: actionMenu.top } : {}),
+                ...(actionMenu.bottom !== undefined ? { bottom: actionMenu.bottom } : {}),
+              }}
+              className="z-50 min-w-[188px] rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-1 text-xs shadow-[var(--shadow-elevated)]"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = actionMenu.user;
+                  setActionMenu(null);
+                  setAssignUser(target);
+                  setAssignPlanId(plansQuery.data?.[0] ? String(plansQuery.data[0].id) : '');
+                  setAssignAmount('');
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span>{t('users.actAssignOrder')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = actionMenu.user;
+                  setActionMenu(null);
+                  navigate(`${basePath}/orders?user_id=${target.id}`);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
+              >
+                <Receipt className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span>{t('users.actOrders')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = actionMenu.user;
+                  setActionMenu(null);
+                  setFilters([
+                    { field: 'invite_user_id', op: 'eq', value: target.id, logic: 'and' },
+                  ]);
+                  setPage(1);
+                  toast.info(t('users.filteredInvitees', { email: target.email }));
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
+              >
+                <UsersIcon className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span>{t('users.actInvitees')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = actionMenu.user;
+                  setActionMenu(null);
+                  setTrafficUser(target);
+                  setTrafficPage(1);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
+              >
+                <Activity className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span>{t('users.actTrafficLogs')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = actionMenu.user;
+                  setActionMenu(null);
+                  setResetUser(target);
+                  setResetModalTab('action');
+                  setResetReason('');
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span>{t('users.actReset')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = actionMenu.user;
+                  setActionMenu(null);
+                  setRotateTarget(target);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span>{t('users.actRotate')}</span>
+              </button>
+              <div className="my-1 border-t border-[var(--border-default)]" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = actionMenu.user;
+                  setActionMenu(null);
+                  setDeleteTarget(target);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-rose-600 transition-colors hover:bg-rose-500/10 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{t('users.actDelete')}</span>
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

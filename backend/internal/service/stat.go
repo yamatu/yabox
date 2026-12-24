@@ -417,8 +417,11 @@ func (s *StatService) GetAdminUserTrafficLogs(ctx context.Context, userID *int64
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
+	if perPage < 1 {
+		perPage = database.DefaultPerPage
+	}
+	if perPage > database.AdminMaxPerPage {
+		perPage = database.AdminMaxPerPage
 	}
 	q := s.db.WithContext(ctx).Model(&model.StatUser{})
 	if userID != nil && *userID > 0 {

@@ -228,7 +228,7 @@ func (h *ConsoleSystemHandler) OpsQueues(c *gin.Context) {
 }
 
 func (h *ConsoleSystemHandler) OpsFailedJobs(c *gin.Context) {
-	page, perPage := parsePageArgs(c, 20)
+	page, perPage, showAll := parseAdminPageArgs(c, 20)
 	var all []scheduler.FailedJob
 	if h.workers != nil {
 		all = h.workers.FailedJobs(200)
@@ -255,11 +255,11 @@ func (h *ConsoleSystemHandler) OpsFailedJobs(c *gin.Context) {
 			"failed_at":  f.FailedAt,
 		})
 	}
-	resp.Paginated(c, out, page, perPage, total)
+	resp.Paginated(c, out, page, effectivePerPage(perPage, showAll, total), total)
 }
 
 func (h *ConsoleSystemHandler) OpsAuditLogs(c *gin.Context) {
-	page, perPage := parsePageArgs(c, 20)
+	page, perPage, showAll := parseAdminPageArgs(c, 20)
 	qStr := strings.TrimSpace(c.Query("q"))
 	ctx := c.Request.Context()
 
@@ -285,14 +285,16 @@ func (h *ConsoleSystemHandler) OpsAuditLogs(c *gin.Context) {
 		for _, r := range rows {
 			ids = append(ids, r.AdminID)
 		}
-		var admins []struct {
-			ID    int64
-			Email string
-		}
-		_ = h.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", ids).Scan(&admins).Error
-		for _, a := range admins {
-			adminEmails[a.ID] = a.Email
-		}
+		forEachIDChunk(ids, 500, func(chunk []int64) {
+			var admins []struct {
+				ID    int64
+				Email string
+			}
+			_ = h.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", chunk).Scan(&admins).Error
+			for _, a := range admins {
+				adminEmails[a.ID] = a.Email
+			}
+		})
 	}
 
 	out := make([]gin.H, 0, len(rows))
@@ -313,7 +315,7 @@ func (h *ConsoleSystemHandler) OpsAuditLogs(c *gin.Context) {
 			"created_at":  r.CreatedAt,
 		})
 	}
-	resp.Paginated(c, out, page, perPage, total)
+	resp.Paginated(c, out, page, effectivePerPage(perPage, showAll, total), total)
 }
 
 func (h *ConsoleSystemHandler) OpsClearCache(c *gin.Context) {

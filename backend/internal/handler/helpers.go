@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -97,8 +98,20 @@ func parseUint64Param(c *gin.Context, name string) (uint64, bool) {
 }
 
 func parsePageArgs(c *gin.Context, defaultPerPage int) (int, int) {
+	page, perPage, _ := parsePageArgsWithLimit(c, defaultPerPage, database.DefaultMaxPerPage, false)
+	return page, perPage
+}
+
+func parseAdminPageArgs(c *gin.Context, defaultPerPage int) (int, int, bool) {
+	return parsePageArgsWithLimit(c, defaultPerPage, database.AdminMaxPerPage, true)
+}
+
+func parsePageArgsWithLimit(c *gin.Context, defaultPerPage, maxPerPage int, allowAll bool) (int, int, bool) {
 	if defaultPerPage <= 0 {
-		defaultPerPage = 20
+		defaultPerPage = database.DefaultPerPage
+	}
+	if maxPerPage <= 0 {
+		maxPerPage = database.DefaultMaxPerPage
 	}
 	page := 1
 	if raw := strings.TrimSpace(c.Query("page")); raw != "" {
@@ -107,15 +120,60 @@ func parsePageArgs(c *gin.Context, defaultPerPage int) (int, int) {
 		}
 	}
 	perPage := defaultPerPage
-	if raw := strings.TrimSpace(c.Query("per_page")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+	all := false
+	if raw := strings.ToLower(strings.TrimSpace(c.Query("per_page"))); raw != "" {
+		if allowAll && (raw == "all" || raw == "0") {
+			all = true
+			page = 1
+			perPage = maxPerPage
+		} else if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			perPage = n
 		}
 	}
-	if perPage > 100 {
-		perPage = 100
+	if perPage > maxPerPage {
+		perPage = maxPerPage
 	}
-	return page, perPage
+	return page, perPage, all
+}
+
+func effectivePerPage(perPage int, all bool, total int64) int {
+	if all && total > 0 && total < int64(perPage) {
+		return int(total)
+	}
+	return perPage
+}
+
+func dedupeInt64s(in []int64) []int64 {
+	if len(in) <= 1 {
+		return in
+	}
+	seen := make(map[int64]struct{}, len(in))
+	out := make([]int64, 0, len(in))
+	for _, v := range in {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
+func forEachIDChunk(ids []int64, chunkSize int, fn func(chunk []int64)) {
+	uniq := dedupeInt64s(ids)
+	if len(uniq) == 0 {
+		return
+	}
+	if chunkSize <= 0 {
+		chunkSize = 500
+	}
+	for i := 0; i < len(uniq); i += chunkSize {
+		end := i + chunkSize
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		fn(uniq[i:end])
+	}
 }
 
 func parseOptionalIntQuery(c *gin.Context, key string) (*int, bool) {
@@ -170,10 +228,13 @@ func isHTTPSRequest(c *gin.Context) bool {
 	if c == nil || c.Request == nil {
 		return false
 	}
-	if c.Request.TLS != nil {
-		return true
+	if xfProto := strings.ToLower(firstCSVToken(c.GetHeader("X-Forwarded-Proto"))); xfProto != "" {
+		return xfProto == "https"
 	}
-	return strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	if fwdProto, _ := parseForwardedHeader(c.GetHeader("Forwarded")); fwdProto != "" {
+		return fwdProto == "https"
+	}
+	return c.Request.TLS != nil
 }
 
 func setSessionCookie(c *gin.Context, cfg *config.Config, token string, expiresAt int64) {
@@ -246,6 +307,183 @@ func resolvePanelOrigin(ctx context.Context, settings *service.SettingService, c
 		}
 	}
 	return buildRequestOrigin(c)
+}
+
+func firstCSVToken(raw string) string {
+	for _, part := range strings.Split(raw, ",") {
+		if t := strings.TrimSpace(part); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// parseForwardedHeader extracts the first RFC 7239 Forwarded entry's proto and host parameters.
+func parseForwardedHeader(raw string) (proto, host string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	first := raw
+	inQuotes := false
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '"':
+			if i == 0 || raw[i-1] != '\\' {
+				inQuotes = !inQuotes
+			}
+		case ',':
+			if !inQuotes {
+				first = raw[:i]
+				i = len(raw)
+			}
+		}
+	}
+	start := 0
+	inQuotes = false
+	for i := 0; i <= len(first); i++ {
+		if i < len(first) && first[i] == '"' && (i == 0 || first[i-1] != '\\') {
+			inQuotes = !inQuotes
+			continue
+		}
+		if i == len(first) || (first[i] == ';' && !inQuotes) {
+			param := strings.TrimSpace(first[start:i])
+			start = i + 1
+			eq := strings.IndexByte(param, '=')
+			if eq <= 0 {
+				continue
+			}
+			k := strings.ToLower(strings.TrimSpace(param[:eq]))
+			v := strings.TrimSpace(param[eq+1:])
+			if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+				v = strings.ReplaceAll(v[1:len(v)-1], `\"`, `"`)
+			}
+			v = strings.TrimSpace(v)
+			switch k {
+			case "proto":
+				if proto == "" {
+					proto = strings.ToLower(v)
+				}
+			case "host":
+				if host == "" {
+					host = v
+				}
+			}
+		}
+	}
+	return proto, host
+}
+
+func isValidPort(p string) bool {
+	if p == "" {
+		return false
+	}
+	n, err := strconv.Atoi(p)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func isSafeHostToken(h string) bool {
+	if h == "" {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		b := h[i]
+		if b <= 0x20 || b == '/' || b == '\\' || b == '@' || b == '?' || b == '#' || b == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func splitHostPortSafe(raw string) (host, port string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(raw, "[") {
+		if h, p, err := net.SplitHostPort(raw); err == nil {
+			return h, p
+		}
+		if strings.HasSuffix(raw, "]") {
+			return raw[1 : len(raw)-1], ""
+		}
+		return raw, ""
+	}
+	if strings.Count(raw, ":") == 1 {
+		if h, p, err := net.SplitHostPort(raw); err == nil {
+			return h, p
+		}
+	}
+	return raw, ""
+}
+
+func formatHostPort(host, port string) string {
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+func isDefaultSchemePort(scheme, port string) bool {
+	return (scheme == "http" && port == "80") || (scheme == "https" && port == "443")
+}
+
+// buildRequestOrigin reconstructs the external request origin (scheme://host[:port]),
+// checking X-Forwarded-Proto, X-Forwarded-Host, RFC 7239 Forwarded, X-Forwarded-Port,
+// and c.Request.Host while safely handling IPv6 bracketed hosts and custom ports.
+func buildRequestOrigin(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	fwdProto, fwdHost := parseForwardedHeader(c.GetHeader("Forwarded"))
+
+	scheme := "http"
+	xfProto := strings.ToLower(firstCSVToken(c.GetHeader("X-Forwarded-Proto")))
+	switch {
+	case xfProto == "https" || xfProto == "http":
+		scheme = xfProto
+	case fwdProto == "https" || fwdProto == "http":
+		scheme = fwdProto
+	case c.Request.TLS != nil:
+		scheme = "https"
+	}
+
+	rawHost := firstCSVToken(c.GetHeader("X-Forwarded-Host"))
+	if !isSafeHostToken(rawHost) {
+		rawHost = ""
+	}
+	if rawHost == "" && isSafeHostToken(fwdHost) {
+		rawHost = fwdHost
+	}
+	if rawHost == "" {
+		rawHost = strings.TrimSpace(c.Request.Host)
+	}
+	if !isSafeHostToken(rawHost) {
+		return ""
+	}
+
+	host, port := splitHostPortSafe(rawHost)
+	if host == "" {
+		return ""
+	}
+
+	if port == "" {
+		candidatePort := firstCSVToken(c.GetHeader("X-Forwarded-Port"))
+		if !isValidPort(candidatePort) && fwdHost != "" {
+			_, fp := splitHostPortSafe(fwdHost)
+			if isValidPort(fp) {
+				candidatePort = fp
+			}
+		}
+		if isValidPort(candidatePort) && !isDefaultSchemePort(scheme, candidatePort) {
+			port = candidatePort
+		}
+	}
+
+	return scheme + "://" + formatHostPort(host, port)
 }
 
 func emptyStrNil(s string) *string {

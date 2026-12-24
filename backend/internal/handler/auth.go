@@ -177,7 +177,8 @@ func (h *AuthHandler) MagicLink(c *gin.Context) {
 		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid magic-link payload")
 		return
 	}
-	if err := h.services.Auth.SendMagicLink(c.Request.Context(), body.Email, body.Redirect, buildRequestOrigin(c)); err != nil {
+	ctx := c.Request.Context()
+	if err := h.services.Auth.SendMagicLink(ctx, body.Email, body.Redirect, resolvePanelOrigin(ctx, h.services.Setting, c)); err != nil {
 		writeErr(c, err)
 		return
 	}
@@ -205,12 +206,13 @@ func (h *AuthHandler) Handoff(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&body)
 
+	ctx := c.Request.Context()
 	res, err := h.services.Auth.CreateQuickLoginURL(
-		c.Request.Context(),
+		ctx,
 		middleware.UserID(c),
 		middleware.CurrentTokenID(c),
 		body.Redirect,
-		buildRequestOrigin(c),
+		resolvePanelOrigin(ctx, h.services.Setting, c),
 	)
 	if err != nil {
 		writeErr(c, err)

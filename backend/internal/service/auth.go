@@ -593,7 +593,11 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email, redirect, baseUR
 		}
 	}
 
-	link := buildExchangeURL(baseURL, s.settings.GetString(ctx, "app_url", ""), code, redirect)
+	appURL := ""
+	if s.settings != nil {
+		appURL = s.settings.GetString(ctx, "app_url", "")
+	}
+	link := buildExchangeURL(baseURL, appURL, code, redirect)
 	s.dispatchEmail(ctx, user.Email, "", MailTemplateMailLogin, map[string]any{
 		"link": link,
 	})
@@ -663,8 +667,12 @@ func (s *AuthService) CreateQuickLoginURL(ctx context.Context, userID int64, tok
 		}
 	}
 
+	appURL := ""
+	if s.settings != nil {
+		appURL = s.settings.GetString(ctx, "app_url", "")
+	}
 	return &QuickLoginResult{
-		URL:       buildExchangeURL(baseURL, s.settings.GetString(ctx, "app_url", ""), code, redirect),
+		URL:       buildExchangeURL(baseURL, appURL, code, redirect),
 		ExpiresIn: int(quickLoginTTL.Seconds()),
 		Code:      code,
 	}, nil
@@ -1016,9 +1024,11 @@ func (s *AuthService) dispatchEmail(ctx context.Context, to, subject, tpl string
 }
 
 func buildExchangeURL(baseURL, appURL, code, redirect string) string {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	// Always prefer explicitly configured v2_settings.app_url (preserves custom ports like :7001
+	// even behind reverse proxies that strip ports from Host); fall back to request origin only when unset.
+	base := strings.TrimRight(strings.TrimSpace(appURL), "/")
 	if base == "" {
-		base = strings.TrimRight(strings.TrimSpace(appURL), "/")
+		base = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	}
 	q := url.Values{}
 	q.Set("code", code)

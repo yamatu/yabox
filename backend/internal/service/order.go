@@ -59,8 +59,8 @@ func OrderQueryConfig() database.QueryConfig {
 		},
 		SearchColumns:  []string{"trade_no", "callback_no"},
 		DefaultSort:    "id DESC",
-		DefaultPerPage: 20,
-		MaxPerPage:     100,
+		DefaultPerPage: database.DefaultPerPage,
+		MaxPerPage:     database.AdminMaxPerPage,
 	}
 }
 
@@ -418,13 +418,16 @@ func (s *OrderService) Checkout(ctx context.Context, userID int64, tradeNo strin
 		return nil, err
 	}
 
-	baseNotify := strings.TrimSpace(notifyBaseURL)
+	baseNotify := ""
+	if s.settings != nil {
+		baseNotify = strings.TrimRight(strings.TrimSpace(s.settings.GetString(ctx, "app_url", "")), "/")
+	}
 	if baseNotify == "" {
-		baseNotify = s.settings.GetString(ctx, "app_url", "")
+		baseNotify = strings.TrimRight(strings.TrimSpace(notifyBaseURL), "/")
 	}
 	notifyURL := payment.BuildNotifyURL(gw, baseNotify, hookPrefix)
 	if strings.TrimSpace(returnURL) == "" {
-		returnURL = strings.TrimRight(baseNotify, "/") + "/orders/" + order.TradeNo
+		returnURL = baseNotify + "/orders/" + order.TradeNo
 	}
 
 	payRes, err := driver.Pay(ctx, map[string]any(gw.Config), payment.PayOrder{
@@ -1026,8 +1029,11 @@ func (s *OrderService) ListForUser(ctx context.Context, userID int64, status *in
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
+	if perPage < 1 {
+		perPage = database.DefaultPerPage
+	}
+	if perPage > database.DefaultMaxPerPage {
+		perPage = database.DefaultMaxPerPage
 	}
 	q := s.db.WithContext(ctx).Model(&model.Order{}).Where("user_id = ?", userID)
 	if status != nil {

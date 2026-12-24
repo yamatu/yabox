@@ -81,7 +81,7 @@ func (h *ConsoleUsersHandler) RegisterRoutes(rg *gin.RouterGroup) {
 // --- Users ---
 
 func (h *ConsoleUsersHandler) ListUsers(c *gin.Context) {
-	params, err := database.ParsePageParams(c, 20, 100)
+	params, err := database.ParsePageParams(c, database.DefaultPerPage, database.AdminMaxPerPage)
 	if err != nil {
 		writeErr(c, err)
 		return
@@ -93,7 +93,8 @@ func (h *ConsoleUsersHandler) ListUsers(c *gin.Context) {
 		return
 	}
 	out := h.hydrateConsoleUsers(ctx, c, users)
-	resp.Paginated(c, out, params.Page, params.PerPage, total)
+	page, perPage := params.EffectiveMeta(total)
+	resp.Paginated(c, out, page, perPage, total)
 }
 
 func (h *ConsoleUsersHandler) GetUserOrResetLogs(c *gin.Context) {
@@ -348,7 +349,7 @@ func (h *ConsoleUsersHandler) DispatchUserActionPost(c *gin.Context) {
 			Redirect string `json:"redirect"`
 		}
 		_ = c.ShouldBindJSON(&body)
-		res, err := h.services.User.Impersonate(ctx, id, body.Redirect, buildRequestOrigin(c))
+		res, err := h.services.User.Impersonate(ctx, id, body.Redirect, resolvePanelOrigin(ctx, h.services.Setting, c))
 		if err != nil {
 			writeErr(c, err)
 			return
@@ -431,7 +432,7 @@ func (h *ConsoleUsersHandler) GetUserResetHistory(c *gin.Context) {
 }
 
 func (h *ConsoleUsersHandler) ListTrafficResets(c *gin.Context) {
-	page, perPage := parsePageArgs(c, 20)
+	page, perPage, all := parseAdminPageArgs(c, database.DefaultPerPage)
 	userID, ok := parseOptionalInt64Query(c, "user_id")
 	if !ok {
 		return
@@ -458,7 +459,7 @@ func (h *ConsoleUsersHandler) ListTrafficResets(c *gin.Context) {
 	for _, l := range logs {
 		out = append(out, formatTrafficResetLog(l.TrafficResetLog, l.UserEmail))
 	}
-	resp.Paginated(c, out, page, perPage, total)
+	resp.Paginated(c, out, page, effectivePerPage(perPage, all, total), total)
 }
 
 func (h *ConsoleUsersHandler) GetTrafficResetStats(c *gin.Context) {
@@ -525,40 +526,40 @@ func (h *ConsoleUsersHandler) hydrateConsoleUsers(ctx context.Context, c *gin.Co
 	}
 
 	planMap := map[int64]string{}
-	if len(planIDs) > 0 {
+	forEachIDChunk(planIDs, 500, func(chunk []int64) {
 		var rows []struct {
 			ID   int64
 			Name string
 		}
-		_ = h.db.WithContext(ctx).Model(&model.Plan{}).Select("id, name").Where("id IN ?", planIDs).Scan(&rows).Error
+		_ = h.db.WithContext(ctx).Model(&model.Plan{}).Select("id, name").Where("id IN ?", chunk).Scan(&rows).Error
 		for _, r := range rows {
 			planMap[r.ID] = r.Name
 		}
-	}
+	})
 
 	groupMap := map[int64]string{}
-	if len(groupIDs) > 0 {
+	forEachIDChunk(groupIDs, 500, func(chunk []int64) {
 		var rows []struct {
 			ID   int64
 			Name string
 		}
-		_ = h.db.WithContext(ctx).Model(&model.ServerGroup{}).Select("id, name").Where("id IN ?", groupIDs).Scan(&rows).Error
+		_ = h.db.WithContext(ctx).Model(&model.ServerGroup{}).Select("id, name").Where("id IN ?", chunk).Scan(&rows).Error
 		for _, r := range rows {
 			groupMap[r.ID] = r.Name
 		}
-	}
+	})
 
 	inviterMap := map[int64]string{}
-	if len(inviterIDs) > 0 {
+	forEachIDChunk(inviterIDs, 500, func(chunk []int64) {
 		var rows []struct {
 			ID    int64
 			Email string
 		}
-		_ = h.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", inviterIDs).Scan(&rows).Error
+		_ = h.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", chunk).Scan(&rows).Error
 		for _, r := range rows {
 			inviterMap[r.ID] = r.Email
 		}
-	}
+	})
 
 	out := make([]gin.H, 0, len(users))
 	for _, u := range users {
@@ -627,7 +628,7 @@ func (h *ConsoleUsersHandler) hydrateConsoleUsers(ctx context.Context, c *gin.Co
 // --- Support Cases ---
 
 func (h *ConsoleUsersHandler) ListCases(c *gin.Context) {
-	params, err := database.ParsePageParams(c, 25, 100)
+	params, err := database.ParsePageParams(c, 25, database.AdminMaxPerPage)
 	if err != nil {
 		writeErr(c, err)
 		return
@@ -668,7 +669,8 @@ func (h *ConsoleUsersHandler) ListCases(c *gin.Context) {
 			"updated_at":   t.UpdatedAt,
 		})
 	}
-	resp.Paginated(c, out, params.Page, params.PerPage, total)
+	page, perPage := params.EffectiveMeta(total)
+	resp.Paginated(c, out, page, perPage, total)
 }
 
 func (h *ConsoleUsersHandler) GetCaseDetail(c *gin.Context) {

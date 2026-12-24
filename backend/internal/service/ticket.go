@@ -38,8 +38,8 @@ func TicketQueryConfig() database.QueryConfig {
 		},
 		SearchColumns:  []string{"subject"},
 		DefaultSort:    "updated_at DESC, id DESC",
-		DefaultPerPage: 20,
-		MaxPerPage:     100,
+		DefaultPerPage: database.DefaultPerPage,
+		MaxPerPage:     database.AdminMaxPerPage,
 	}
 }
 

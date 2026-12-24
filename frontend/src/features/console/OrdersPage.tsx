@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Eye, Plus, RotateCcw, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -16,6 +16,7 @@ import {
   Badge,
   Button,
   ConfirmDialog,
+  DEFAULT_PAGE_SIZE_OPTIONS,
   DataTable,
   Input,
   Modal,
@@ -23,6 +24,7 @@ import {
   Spinner,
   formatCents,
   formatDateTime,
+  usePersistedPageSize,
   type BadgeVariant,
   type DataTableColumn,
 } from '@/components/ui';
@@ -74,6 +76,7 @@ export function OrdersPage() {
   const [searchParams] = useSearchParams();
 
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePersistedPageSize('console.pageSize.orders', 20);
   const [search, setSearch] = useState(searchParams.get('q') ?? '');
   const [userIdFilter, setUserIdFilter] = useState(searchParams.get('user_id') ?? '');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | ''>(() => {
@@ -110,6 +113,7 @@ export function OrdersPage() {
       'console',
       'orders',
       page,
+      pageSize,
       search,
       userIdFilter,
       statusFilter,
@@ -121,7 +125,7 @@ export function OrdersPage() {
     queryFn: () =>
       getConsoleOrders({
         page,
-        per_page: 20,
+        per_page: pageSize,
         q: search.trim() || undefined,
         user_id: userIdFilter.trim() || undefined,
         status: statusFilter,
@@ -130,6 +134,7 @@ export function OrdersPage() {
         start_date: startDate || undefined,
         end_date: endDate || undefined,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const plansQuery = useQuery({ queryKey: ['console', 'plans'], queryFn: getConsolePlans });
@@ -384,7 +389,14 @@ export function OrdersPage() {
                 page,
                 perPage: ordersQuery.data.meta.per_page,
                 total: ordersQuery.data.meta.total,
+                totalPages: ordersQuery.data.meta.total_pages,
+                pageSize,
+                pageSizeOptions: DEFAULT_PAGE_SIZE_OPTIONS,
                 onPageChange: setPage,
+                onPageSizeChange: (next) => {
+                  setPageSize(next);
+                  setPage(1);
+                },
               }
             : undefined
         }

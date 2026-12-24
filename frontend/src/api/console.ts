@@ -93,25 +93,33 @@ function cPath(path: string): string {
   return `${prefix}${suffix}`;
 }
 
+type ConsolePerPage = number | 'all';
+
+type ConsoleListQueryParams = Omit<ListQueryParams, 'per_page'> & {
+  per_page?: ConsolePerPage;
+};
+
 function toPaginated<T>(
   items: T[] | undefined,
   meta: PaginatedResult<T>['meta'] | undefined,
   fallbackPage = 1,
-  fallbackPerPage = 20,
+  fallbackPerPage: ConsolePerPage = 20,
 ): PaginatedResult<T> {
   const list = items ?? [];
+  const numericPerPage =
+    fallbackPerPage === 'all' ? Math.max(1, list.length) : Math.max(1, fallbackPerPage);
   return {
     items: list,
     meta: meta ?? {
       page: fallbackPage,
-      per_page: fallbackPerPage,
+      per_page: numericPerPage,
       total: list.length,
-      total_pages: Math.max(1, Math.ceil(list.length / Math.max(1, fallbackPerPage))),
+      total_pages: Math.max(1, Math.ceil(list.length / numericPerPage)),
     },
   };
 }
 
-function toListQuery(params?: ListQueryParams & QueryParams): QueryParams | undefined {
+function toListQuery(params?: ConsoleListQueryParams & QueryParams): QueryParams | undefined {
   if (!params) return undefined;
   return params as QueryParams;
 }
@@ -564,7 +572,7 @@ export function reorderPlans(ids: number[]): Promise<{ reordered: boolean }> {
 }
 
 export async function getConsoleOrders(
-  params?: ListQueryParams & {
+  params?: ConsoleListQueryParams & {
     status?: OrderStatus | '';
     type?: OrderType | '';
     commission_status?: CommissionStatus | '';
@@ -698,7 +706,7 @@ export function deleteGiftCardTemplate(id: number): Promise<{ deleted: boolean }
 
 export async function getGiftCardCodes(params?: {
   page?: number;
-  per_page?: number;
+  per_page?: ConsolePerPage;
   template_id?: number | string;
   status?: number | string;
   q?: string;
@@ -749,7 +757,7 @@ export function exportGiftCardCodes(params?: {
 
 export async function getGiftCardUsages(params?: {
   page?: number;
-  per_page?: number;
+  per_page?: ConsolePerPage;
   q?: string;
   template_id?: number | string;
 }): Promise<PaginatedResult<ConsoleGiftCardUsageDTO>> {
@@ -774,7 +782,7 @@ export function getGiftCardStats(params?: {
 // ============================================================================
 
 export async function getConsoleUsers(
-  params?: ListQueryParams,
+  params?: ConsoleListQueryParams,
 ): Promise<PaginatedResult<ConsoleUserDTO>> {
   const res = await apiGetEnvelope<ConsoleUserDTO[]>(
     cPath('/users'),
@@ -859,7 +867,7 @@ export function deleteConsoleUser(id: number): Promise<{ deleted: boolean }> {
 // Traffic Resets
 export async function getTrafficResetLogs(params?: {
   page?: number;
-  per_page?: number;
+  per_page?: ConsolePerPage;
   q?: string;
   reset_type?: string;
   trigger_source?: string;

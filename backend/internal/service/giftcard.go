@@ -15,6 +15,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"yabox/internal/database"
 	"yabox/internal/model"
 	"yabox/pkg/crypto"
 )
@@ -183,8 +184,11 @@ func (s *GiftCardService) ListTemplates(ctx context.Context, cardType *int, stat
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
+	if perPage < 1 {
+		perPage = database.DefaultPerPage
+	}
+	if perPage > database.AdminMaxPerPage {
+		perPage = database.AdminMaxPerPage
 	}
 	q := s.db.WithContext(ctx).Model(&model.GiftCardTemplate{})
 	if cardType != nil && *cardType > 0 {
@@ -400,8 +404,11 @@ func (s *GiftCardService) ListCodes(ctx context.Context, templateID *int64, batc
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
+	if perPage < 1 {
+		perPage = database.DefaultPerPage
+	}
+	if perPage > database.AdminMaxPerPage {
+		perPage = database.AdminMaxPerPage
 	}
 	q := s.db.WithContext(ctx).Model(&model.GiftCardCode{})
 	if templateID != nil && *templateID > 0 {
@@ -427,30 +434,48 @@ func (s *GiftCardService) ListCodes(ctx context.Context, templateID *int64, batc
 	}
 
 	tplNames := map[int64]string{}
+	tplSeen := map[int64]struct{}{}
 	tplIDs := make([]int64, 0)
+	userSeen := map[int64]struct{}{}
 	userIDs := make([]int64, 0)
 	for _, r := range rows {
-		tplIDs = append(tplIDs, r.TemplateID)
+		if _, ok := tplSeen[r.TemplateID]; !ok {
+			tplSeen[r.TemplateID] = struct{}{}
+			tplIDs = append(tplIDs, r.TemplateID)
+		}
 		if r.UserID != nil && *r.UserID > 0 {
-			userIDs = append(userIDs, *r.UserID)
+			if _, ok := userSeen[*r.UserID]; !ok {
+				userSeen[*r.UserID] = struct{}{}
+				userIDs = append(userIDs, *r.UserID)
+			}
 		}
 	}
-	var tpls []struct {
-		ID   int64
-		Name string
-	}
-	_ = s.db.WithContext(ctx).Model(&model.GiftCardTemplate{}).Select("id, name").Where("id IN ?", tplIDs).Scan(&tpls).Error
-	for _, t := range tpls {
-		tplNames[t.ID] = t.Name
+	for i := 0; i < len(tplIDs); i += 500 {
+		end := i + 500
+		if end > len(tplIDs) {
+			end = len(tplIDs)
+		}
+		var tpls []struct {
+			ID   int64
+			Name string
+		}
+		_ = s.db.WithContext(ctx).Model(&model.GiftCardTemplate{}).Select("id, name").Where("id IN ?", tplIDs[i:end]).Scan(&tpls).Error
+		for _, t := range tpls {
+			tplNames[t.ID] = t.Name
+		}
 	}
 
 	userMap := map[int64]GiftCardUserBrief{}
-	if len(userIDs) > 0 {
+	for i := 0; i < len(userIDs); i += 500 {
+		end := i + 500
+		if end > len(userIDs) {
+			end = len(userIDs)
+		}
 		var users []struct {
 			ID    int64
 			Email string
 		}
-		_ = s.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", userIDs).Scan(&users).Error
+		_ = s.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", userIDs[i:end]).Scan(&users).Error
 		for _, u := range users {
 			userMap[u.ID] = GiftCardUserBrief{ID: u.ID, Email: u.Email}
 		}
@@ -1105,8 +1130,11 @@ func (s *GiftCardService) listUsages(ctx context.Context, userID, templateID *in
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
+	if perPage < 1 {
+		perPage = database.DefaultPerPage
+	}
+	if perPage > database.AdminMaxPerPage {
+		perPage = database.AdminMaxPerPage
 	}
 	q := s.db.WithContext(ctx).Model(&model.GiftCardUsage{})
 	if userID != nil && *userID > 0 {
@@ -1131,46 +1159,79 @@ func (s *GiftCardService) hydrateUsages(ctx context.Context, rows []model.GiftCa
 	if len(rows) == 0 {
 		return []GiftCardUsageDTO{}, nil
 	}
+	codeSeen := map[int64]struct{}{}
 	codeIDs := make([]int64, 0, len(rows))
+	tplSeen := map[int64]struct{}{}
 	tplIDs := make([]int64, 0, len(rows))
+	userSeen := map[int64]struct{}{}
 	userIDs := make([]int64, 0, len(rows)*2)
 	for _, r := range rows {
-		codeIDs = append(codeIDs, r.CodeID)
-		tplIDs = append(tplIDs, r.TemplateID)
-		userIDs = append(userIDs, r.UserID)
+		if _, ok := codeSeen[r.CodeID]; !ok {
+			codeSeen[r.CodeID] = struct{}{}
+			codeIDs = append(codeIDs, r.CodeID)
+		}
+		if _, ok := tplSeen[r.TemplateID]; !ok {
+			tplSeen[r.TemplateID] = struct{}{}
+			tplIDs = append(tplIDs, r.TemplateID)
+		}
+		if _, ok := userSeen[r.UserID]; !ok {
+			userSeen[r.UserID] = struct{}{}
+			userIDs = append(userIDs, r.UserID)
+		}
 		if r.InviteUserID != nil && *r.InviteUserID > 0 {
-			userIDs = append(userIDs, *r.InviteUserID)
+			if _, ok := userSeen[*r.InviteUserID]; !ok {
+				userSeen[*r.InviteUserID] = struct{}{}
+				userIDs = append(userIDs, *r.InviteUserID)
+			}
 		}
 	}
 
 	codeMap := map[int64]string{}
-	var codes []struct {
-		ID   int64
-		Code string
-	}
-	_ = s.db.WithContext(ctx).Model(&model.GiftCardCode{}).Select("id, code").Where("id IN ?", codeIDs).Scan(&codes).Error
-	for _, c := range codes {
-		codeMap[c.ID] = c.Code
+	for i := 0; i < len(codeIDs); i += 500 {
+		end := i + 500
+		if end > len(codeIDs) {
+			end = len(codeIDs)
+		}
+		var codes []struct {
+			ID   int64
+			Code string
+		}
+		_ = s.db.WithContext(ctx).Model(&model.GiftCardCode{}).Select("id, code").Where("id IN ?", codeIDs[i:end]).Scan(&codes).Error
+		for _, c := range codes {
+			codeMap[c.ID] = c.Code
+		}
 	}
 
 	tplMap := map[int64]string{}
-	var tpls []struct {
-		ID   int64
-		Name string
-	}
-	_ = s.db.WithContext(ctx).Model(&model.GiftCardTemplate{}).Select("id, name").Where("id IN ?", tplIDs).Scan(&tpls).Error
-	for _, t := range tpls {
-		tplMap[t.ID] = t.Name
+	for i := 0; i < len(tplIDs); i += 500 {
+		end := i + 500
+		if end > len(tplIDs) {
+			end = len(tplIDs)
+		}
+		var tpls []struct {
+			ID   int64
+			Name string
+		}
+		_ = s.db.WithContext(ctx).Model(&model.GiftCardTemplate{}).Select("id, name").Where("id IN ?", tplIDs[i:end]).Scan(&tpls).Error
+		for _, t := range tpls {
+			tplMap[t.ID] = t.Name
+		}
 	}
 
 	emailMap := map[int64]string{}
-	var users []struct {
-		ID    int64
-		Email string
-	}
-	_ = s.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", userIDs).Scan(&users).Error
-	for _, u := range users {
-		emailMap[u.ID] = u.Email
+	for i := 0; i < len(userIDs); i += 500 {
+		end := i + 500
+		if end > len(userIDs) {
+			end = len(userIDs)
+		}
+		var users []struct {
+			ID    int64
+			Email string
+		}
+		_ = s.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", userIDs[i:end]).Scan(&users).Error
+		for _, u := range users {
+			emailMap[u.ID] = u.Email
+		}
 	}
 
 	out := make([]GiftCardUsageDTO, 0, len(rows))

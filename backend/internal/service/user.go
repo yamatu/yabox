@@ -56,8 +56,8 @@ func UserQueryConfig() database.QueryConfig {
 		},
 		SearchColumns:  []string{"email", "uuid", "token", "remarks"},
 		DefaultSort:    "id DESC",
-		DefaultPerPage: 20,
-		MaxPerPage:     100,
+		DefaultPerPage: database.DefaultPerPage,
+		MaxPerPage:     database.AdminMaxPerPage,
 	}
 }
 
@@ -826,7 +826,11 @@ func (s *UserService) Impersonate(ctx context.Context, targetUserID int64, redir
 	if s.auth == nil {
 		return nil, ErrInvalidInput("auth service not initialized")
 	}
-	return s.auth.CreateQuickLoginURL(ctx, targetUserID, 0, redirect, baseURL)
+	targetRedirect := strings.TrimSpace(redirect)
+	if targetRedirect == "" {
+		targetRedirect = "/dashboard"
+	}
+	return s.auth.CreateQuickLoginURL(ctx, targetUserID, 0, targetRedirect, baseURL)
 }
 
 // Delete removes a user and associated records transactionally and notifies nodes.

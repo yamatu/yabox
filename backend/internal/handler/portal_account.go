@@ -199,12 +199,13 @@ func (h *PortalAccountHandler) Handoff(c *gin.Context) {
 		Redirect string `json:"redirect"`
 	}
 	_ = c.ShouldBindJSON(&body)
+	ctx := c.Request.Context()
 	res, err := h.services.Auth.CreateQuickLoginURL(
-		c.Request.Context(),
+		ctx,
 		middleware.UserID(c),
 		middleware.CurrentTokenID(c),
 		body.Redirect,
-		buildRequestOrigin(c),
+		resolvePanelOrigin(ctx, h.services.Setting, c),
 	)
 	if err != nil {
 		writeErr(c, err)

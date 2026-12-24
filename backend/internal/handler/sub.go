@@ -296,17 +296,6 @@ func computeResetDays(u *model.User, now time.Time) int {
 	return int(math.Ceil(diff))
 }
 
-func buildRequestOrigin(c *gin.Context) string {
-	scheme := "http"
-	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	if c.Request.Host == "" {
-		return ""
-	}
-	return scheme + "://" + c.Request.Host
-}
-
 func buildAbsoluteRequestURL(c *gin.Context) string {
 	origin := buildRequestOrigin(c)
 	if origin == "" {

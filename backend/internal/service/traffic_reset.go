@@ -9,6 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"yabox/internal/database"
 	"yabox/internal/model"
 	"yabox/pkg/cache"
 )
@@ -363,10 +364,10 @@ func (s *TrafficResetService) ListResetLogs(ctx context.Context, f ResetLogFilte
 	}
 	perPage := f.PerPage
 	if perPage < 1 {
-		perPage = 20
+		perPage = database.DefaultPerPage
 	}
-	if perPage > 100 {
-		perPage = 100
+	if perPage > database.AdminMaxPerPage {
+		perPage = database.AdminMaxPerPage
 	}
 
 	q := s.db.WithContext(ctx).Model(&model.TrafficResetLog{})
@@ -515,13 +516,19 @@ func (s *TrafficResetService) lookupUserEmails(ctx context.Context, logs []model
 			ids = append(ids, l.UserID)
 		}
 	}
-	var users []struct {
-		ID    int64
-		Email string
-	}
-	_ = s.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", ids).Scan(&users).Error
-	for _, u := range users {
-		out[u.ID] = u.Email
+	for i := 0; i < len(ids); i += 500 {
+		end := i + 500
+		if end > len(ids) {
+			end = len(ids)
+		}
+		var users []struct {
+			ID    int64
+			Email string
+		}
+		_ = s.db.WithContext(ctx).Model(&model.User{}).Select("id, email").Where("id IN ?", ids[i:end]).Scan(&users).Error
+		for _, u := range users {
+			out[u.ID] = u.Email
+		}
 	}
 	return out
 }
