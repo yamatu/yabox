@@ -23,6 +23,7 @@ import {
   Webhook,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useSessionStore } from '@/stores/session';
 import {
   getConsolePlans,
   getMailTemplate,
@@ -379,6 +380,7 @@ export function SettingsPage() {
         return next;
       });
       void queryClient.invalidateQueries({ queryKey: ['console', 'settings'] });
+      void useSessionStore.getState().loadBootstrap();
     },
     onError: (e) => showErrorToast(e, t('settings.saveError')),
   });
@@ -1404,7 +1406,12 @@ export function SettingsPage() {
                     <div className="space-y-4 border-t border-[var(--border-default)] pt-5">
                       <Switch
                         checked={boolVal(draft, 'captcha_enable')}
-                        onChange={(v) => updateField('captcha_enable', v)}
+                        onChange={(v) => {
+                          updateField('captcha_enable', v);
+                          if (v && !draft['captcha_type']) {
+                            updateField('captcha_type', 'turnstile');
+                          }
+                        }}
                         label={t('settings.safe.captchaEnable')}
                       />
                       {boolVal(draft, 'captcha_enable') ? (
@@ -1423,14 +1430,25 @@ export function SettingsPage() {
                             <>
                               <Input
                                 label={t('settings.safe.turnstileSiteKey')}
+                                hint="请在 Cloudflare Turnstile 后台将当前访问域名（不含端口，如 v5.yamatu.xyz）加入白名单"
                                 value={strVal(draft, 'turnstile_site_key')}
-                                onChange={(e) => updateField('turnstile_site_key', e.target.value)}
+                                onChange={(e) => {
+                                  updateField('turnstile_site_key', e.target.value);
+                                  if (strVal(draft, 'captcha_type', 'turnstile') === 'turnstile') {
+                                    updateField('captcha_type', 'turnstile');
+                                  }
+                                }}
                               />
                               <Input
                                 label={t('settings.safe.turnstileSecretKey')}
                                 type="password"
                                 value={strVal(draft, 'turnstile_secret_key')}
-                                onChange={(e) => updateField('turnstile_secret_key', e.target.value)}
+                                onChange={(e) => {
+                                  updateField('turnstile_secret_key', e.target.value);
+                                  if (strVal(draft, 'captcha_type', 'turnstile') === 'turnstile') {
+                                    updateField('captcha_type', 'turnstile');
+                                  }
+                                }}
                               />
                             </>
                           ) : strVal(draft, 'captcha_type') === 'recaptcha-v3' ? (

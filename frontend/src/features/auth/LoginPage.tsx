@@ -136,9 +136,13 @@ export function LoginPage() {
     t,
   ]);
 
+  const captchaActive = Boolean(
+    bootstrap?.auth?.captcha?.enabled && bootstrap?.auth?.captcha?.site_key,
+  );
+
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (bootstrap?.auth?.captcha?.enabled && !captchaToken) {
+    if (captchaActive && !captchaToken) {
       toast.error(t('auth.captchaRequired'));
       return;
     }
@@ -180,8 +184,6 @@ export function LoginPage() {
 
   return (
     <AuthShell
-      title={t('auth.loginTitle')}
-      subtitle={t('auth.loginSubtitle')}
       footer={
         bootstrap?.auth?.registration_open !== false ? (
           <span>

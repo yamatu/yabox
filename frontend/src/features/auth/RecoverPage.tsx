@@ -40,13 +40,17 @@ export function RecoverPage() {
 
   const passwordMismatch = Boolean(confirmPassword && newPassword !== confirmPassword);
 
+  const captchaActive = Boolean(
+    bootstrap?.auth?.captcha?.enabled && bootstrap?.auth?.captcha?.site_key,
+  );
+
   const handleSendOtp = async () => {
     const trimmed = email.trim();
     if (!trimmed || !trimmed.includes('@')) {
       toast.error(t('auth.emailPlaceholder'));
       return;
     }
-    if (bootstrap?.auth?.captcha?.enabled && !captchaToken) {
+    if (captchaActive && !captchaToken) {
       toast.error(t('auth.captchaRequired'));
       return;
     }
@@ -58,8 +62,11 @@ export function RecoverPage() {
         captcha_token: captchaToken ?? undefined,
       });
       setOtpCooldown(res.cooldown_sec || 60);
+      setCaptchaToken(null);
+      setCaptchaResetKey((k) => k + 1);
       toast.success(t('auth.otpSent'));
     } catch (err) {
+      setCaptchaToken(null);
       setCaptchaResetKey((k) => k + 1);
       toast.error(err instanceof ApiError ? err.message : t('common.errorGeneric'));
     } finally {

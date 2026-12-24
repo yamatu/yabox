@@ -76,12 +76,16 @@ export function RegisterPage() {
 
   const passwordMismatch = Boolean(confirmPassword && password !== confirmPassword);
 
+  const captchaActive = Boolean(
+    bootstrap?.auth?.captcha?.enabled && bootstrap?.auth?.captcha?.site_key,
+  );
+
   const handleSendOtp = async () => {
     if (!resolvedEmail || !resolvedEmail.includes('@')) {
       toast.error(t('auth.emailPlaceholder'));
       return;
     }
-    if (bootstrap?.auth?.captcha?.enabled && !captchaToken) {
+    if (captchaActive && !captchaToken) {
       toast.error(t('auth.captchaRequired'));
       return;
     }
@@ -93,8 +97,12 @@ export function RegisterPage() {
         captcha_token: captchaToken ?? undefined,
       });
       setOtpCooldown(res.cooldown_sec || 60);
+      // Turnstile / reCAPTCHA tokens are single-use; immediately refresh for signup submit.
+      setCaptchaToken(null);
+      setCaptchaResetKey((k) => k + 1);
       toast.success(t('auth.otpSent'));
     } catch (err) {
+      setCaptchaToken(null);
       setCaptchaResetKey((k) => k + 1);
       toast.error(err instanceof ApiError ? err.message : t('common.errorGeneric'));
     } finally {
@@ -116,7 +124,7 @@ export function RegisterPage() {
       toast.error(t('auth.tosRequired'));
       return;
     }
-    if (bootstrap?.auth?.captcha?.enabled && !captchaToken) {
+    if (captchaActive && !captchaToken) {
       toast.error(t('auth.captchaRequired'));
       return;
     }

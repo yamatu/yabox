@@ -365,10 +365,22 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID, planID int64, pe
 		return nil, err
 	}
 
-	// Auto-open free / fully covered orders immediately.
+	// Auto-open free / fully covered orders immediately (with brief retry on transient SQLite lock contention).
 	if autoSettle {
-		if err := s.Paid(ctx, created.TradeNo, "free"); err != nil {
-			return nil, err
+		var paidErr error
+		for attempt := 0; attempt < 5; attempt++ {
+			paidErr = s.Paid(ctx, created.TradeNo, "free")
+			if paidErr == nil {
+				break
+			}
+			lower := strings.ToLower(paidErr.Error())
+			if !strings.Contains(lower, "locked") && !strings.Contains(lower, "busy") {
+				break
+			}
+			time.Sleep(time.Duration(25*(attempt+1)) * time.Millisecond)
+		}
+		if paidErr != nil {
+			return nil, paidErr
 		}
 		if refreshed, err := s.GetByTradeNo(ctx, created.TradeNo, nil); err == nil {
 			return refreshed, nil

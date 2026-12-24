@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, Eye, EyeOff, Lock, Mail, Shield } from 'lucide-react';
 import { toast } from 'sonner';
@@ -6,7 +6,6 @@ import { ApiError } from '@/api/client';
 import { useSessionStore } from '@/stores/session';
 import { Button, Input } from '@/components/ui';
 import { BrandMark, LocaleSwitcher, ThemeSwitcher } from '@/components/layout/TopControls';
-import { CaptchaWidget } from '@/features/auth/CaptchaWidget';
 import { useOpsT } from './consoleI18nOps';
 
 export function ConsoleLoginPage() {
@@ -22,8 +21,6 @@ export function ConsoleLoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
-  const [captchaResetKey, setCaptchaResetKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -33,10 +30,6 @@ export function ConsoleLoginPage() {
     }
   }, [bootstrap, loadBootstrap]);
 
-  const handleCaptchaToken = useCallback((tok: string | null) => {
-    setCaptchaToken(tok);
-  }, []);
-
   const isNonOperatorLoggedIn =
     (Boolean(token) || cookieAuthenticated) && role !== null && role !== 'admin' && role !== 'staff';
   const brandName = bootstrap?.brand?.name || t('login.title');
@@ -45,20 +38,12 @@ export function ConsoleLoginPage() {
     e.preventDefault();
     setErrorMessage(null);
 
-    if (bootstrap?.auth?.captcha?.enabled && !captchaToken) {
-      const msg = t('login.captchaRequired');
-      setErrorMessage(msg);
-      toast.error(msg);
-      return;
-    }
-
     setSubmitting(true);
     try {
       const session = await useSessionStore.getState().signin({
         email: email.trim(),
         password,
         remember: true,
-        ...(captchaToken ? { captcha_token: captchaToken } : {}),
       });
 
       const resolvedRole = session?.role ?? useSessionStore.getState().role;
@@ -69,7 +54,6 @@ export function ConsoleLoginPage() {
         return;
       }
     } catch (err) {
-      setCaptchaResetKey((k) => k + 1);
       const msg = err instanceof ApiError && err.message ? err.message : t('login.signInFailed');
       setErrorMessage(msg);
       toast.error(msg);
@@ -174,13 +158,6 @@ export function ConsoleLoginPage() {
               }
               autoComplete="current-password"
               required
-            />
-
-            <CaptchaWidget
-              config={bootstrap?.auth?.captcha}
-              action="signin"
-              resetKey={captchaResetKey}
-              onToken={handleCaptchaToken}
             />
 
             <Button type="submit" size="lg" className="w-full" loading={submitting}>

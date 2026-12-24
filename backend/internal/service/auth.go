@@ -890,20 +890,19 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, token, clientIP string)
 	if token == "" {
 		return ErrCaptchaFailed("Captcha verification token is required")
 	}
-	captchaType := strings.ToLower(strings.TrimSpace(s.settings.GetString(ctx, "captcha_type", "recaptcha")))
+	cfg := s.settings.ResolveCaptchaConfig(ctx)
+	captchaType := cfg.Provider
+	secret := cfg.SecretKey
 
-	var endpoint, secret string
+	var endpoint string
 	switch captchaType {
 	case "turnstile":
 		endpoint = s.turnstileVerifyURL
-		secret = strings.TrimSpace(s.settings.GetString(ctx, "turnstile_secret_key", ""))
 	case "recaptcha-v3":
 		endpoint = s.recaptchaVerifyURL
-		secret = strings.TrimSpace(s.settings.GetString(ctx, "recaptcha_v3_secret_key", ""))
 	default:
 		captchaType = "recaptcha"
 		endpoint = s.recaptchaVerifyURL
-		secret = strings.TrimSpace(s.settings.GetString(ctx, "recaptcha_key", ""))
 	}
 
 	if secret == "" {

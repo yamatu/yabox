@@ -1150,14 +1150,66 @@ func TestSecurity_NeutralHeadersAndZeroFOFA(t *testing.T) {
 		if got := w.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
 			t.Fatalf("%s missing X-Frame-Options: SAMEORIGIN (got %q)", path, got)
 		}
-		if got := w.Header().Get("Referrer-Policy"); got != "same-origin" {
-			t.Fatalf("%s missing Referrer-Policy: same-origin (got %q)", path, got)
+		if got := w.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+			t.Fatalf("%s missing Referrer-Policy: strict-origin-when-cross-origin (got %q)", path, got)
 		}
 		for _, forbidden := range []string{"Server", "X-Powered-By", "Via", "X-AspNet-Version", "X-Runtime"} {
 			if v := w.Header().Get(forbidden); v != "" {
 				t.Fatalf("%s leaked fingerprint header %s=%q", path, forbidden, v)
 			}
 		}
+	}
+}
+
+// 15b. Cloudflare Turnstile Resolution, Legacy Fallback & No-Store Bootstrap
+func TestSecurity_TurnstileResolutionAndBootstrap(t *testing.T) {
+	env := newFullTestEnv(t, nil)
+	ctx := context.Background()
+
+	// Scenario 1: legacy DB has captcha_type="recaptcha" (empty recaptcha keys) + Turnstile keys saved without changing dropdown.
+	if err := env.services.Setting.SaveBatch(ctx, map[string]any{
+		"captcha_enable":       true,
+		"captcha_type":         "recaptcha",
+		"turnstile_site_key":   "0x4AAAAAAATestTurnstileKey",
+		"turnstile_secret_key": "0x4AAAAAAATestTurnstileSecret",
+	}); err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+	w := env.doRaw(http.MethodGet, env.cfg.Routes.APIPrefix+"/pub/bootstrap", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("bootstrap status=%d", w.Code)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on bootstrap, got %q", cc)
+	}
+	var payload struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Auth struct {
+				Captcha struct {
+					Enabled  bool    `json:"enabled"`
+					Provider string  `json:"provider"`
+					SiteKey  *string `json:"site_key"`
+				} `json:"captcha"`
+			} `json:"auth"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode bootstrap: %v", err)
+	}
+	if !payload.Data.Auth.Captcha.Enabled || payload.Data.Auth.Captcha.Provider != "turnstile" || payload.Data.Auth.Captcha.SiteKey == nil || *payload.Data.Auth.Captcha.SiteKey != "0x4AAAAAAATestTurnstileKey" {
+		t.Fatalf("expected resolved turnstile config, got %+v", payload.Data.Auth.Captcha)
+	}
+
+	// Scenario 2: disabling captcha_enable clears legacy recaptcha_enable too.
+	if err := env.services.Setting.SaveBatch(ctx, map[string]any{
+		"recaptcha_enable": true,
+		"captcha_enable":   false,
+	}); err != nil {
+		t.Fatalf("disable captcha: %v", err)
+	}
+	if env.services.Setting.ResolveCaptchaConfig(ctx).Enabled {
+		t.Fatalf("expected captcha disabled when captcha_enable=false even if legacy recaptcha_enable was true")
 	}
 }
 

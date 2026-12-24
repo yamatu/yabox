@@ -253,17 +253,12 @@ func (h *ClientV1Handler) GuestCommConfig(c *gin.Context) {
 		}
 	}
 
-	captchaEnabled := st.GetBool(ctx, "captcha_enable", false) || st.GetBool(ctx, "recaptcha_enable", false)
-	captchaType := ""
+	resolvedCaptcha := st.ResolveCaptchaConfig(ctx)
+	captchaEnabled := resolvedCaptcha.Enabled
+	captchaType := resolvedCaptcha.Provider
 	isRecaptcha := 0
-	if captchaEnabled {
-		captchaType = strings.ToLower(strings.TrimSpace(st.GetString(ctx, "captcha_type", "recaptcha")))
-		if captchaType == "" {
-			captchaType = "recaptcha"
-		}
-		if captchaType == "recaptcha" || captchaType == "recaptcha-v3" {
-			isRecaptcha = 1
-		}
+	if captchaEnabled && (captchaType == "recaptcha" || captchaType == "recaptcha-v3") {
+		isRecaptcha = 1
 	}
 
 	v1OK(c, gin.H{

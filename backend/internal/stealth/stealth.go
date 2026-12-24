@@ -82,7 +82,9 @@ func (w *headerSanitizingWriter) sanitize() {
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 	}
 	if h.Get("Referrer-Policy") == "" {
-		h.Set("Referrer-Policy", "same-origin")
+		// strict-origin-when-cross-origin sends only origin (never path/console slug) on cross-origin HTTPS,
+		// which is required by Cloudflare Turnstile & reCAPTCHA hostname validation.
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	}
 	for k, v := range w.customHeaders {
 		if strings.TrimSpace(k) != "" {

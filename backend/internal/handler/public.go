@@ -55,6 +55,7 @@ func (h *PublicHandler) RegisterRoutes(rg *gin.RouterGroup) {
 
 // Bootstrap serves GET {api}/pub/bootstrap matching BootstrapConfig 1:1 with zero legacy field leaks.
 func (h *PublicHandler) Bootstrap(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	ctx := c.Request.Context()
 	st := h.services.Setting
 
@@ -90,22 +91,11 @@ func (h *PublicHandler) Bootstrap(c *gin.Context) {
 		}
 	}
 
-	captchaEnabled := st.GetBool(ctx, "captcha_enable", false) || st.GetBool(ctx, "recaptcha_enable", false)
-	captchaProvider := ""
-	var siteKey *string
-	v3Threshold := st.GetFloat64(ctx, "recaptcha_v3_score_threshold", 0.5)
-	if captchaEnabled {
-		captchaProvider = strings.ToLower(strings.TrimSpace(st.GetString(ctx, "captcha_type", "recaptcha")))
-		switch captchaProvider {
-		case "turnstile":
-			siteKey = emptyStrNil(st.GetString(ctx, "turnstile_site_key", ""))
-		case "recaptcha-v3":
-			siteKey = emptyStrNil(st.GetString(ctx, "recaptcha_v3_site_key", ""))
-		default:
-			captchaProvider = "recaptcha"
-			siteKey = emptyStrNil(st.GetString(ctx, "recaptcha_site_key", ""))
-		}
-	}
+	resolvedCaptcha := st.ResolveCaptchaConfig(ctx)
+	captchaProvider := resolvedCaptcha.Provider
+	siteKey := emptyStrNil(resolvedCaptcha.SiteKey)
+	captchaEnabled := resolvedCaptcha.Enabled && siteKey != nil
+	v3Threshold := resolvedCaptcha.V3Threshold
 
 	tgEnabled := st.GetBool(ctx, "telegram_bot_enable", false) && strings.TrimSpace(st.GetString(ctx, "telegram_bot_token", "")) != ""
 	var tgBotUsername *string

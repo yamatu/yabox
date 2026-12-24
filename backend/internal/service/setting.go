@@ -158,7 +158,7 @@ var defaultSettings = map[string]any{
 	"email_gmail_limit_enable":       false,
 	"captcha_enable":                 false,
 	"recaptcha_enable":               false,
-	"captcha_type":                   "recaptcha",
+	"captcha_type":                   "turnstile",
 	"recaptcha_key":                  "",
 	"recaptcha_site_key":             "",
 	"recaptcha_v3_secret_key":        "",
@@ -501,6 +501,17 @@ func (s *SettingService) SaveBatch(ctx context.Context, values map[string]any) e
 				continue
 			}
 
+			// When captcha_enable is explicitly turned off, also clear legacy recaptcha_enable
+			// so migrated Xboard DBs don't stay stuck with captcha enabled.
+			if key == "captcha_enable" {
+				if b, ok := parseSettingBool(val); ok && !b {
+					offRow := model.Setting{Name: "recaptcha_enable", Value: encodeSettingValue(false)}
+					if err := database.Upsert(tx, []string{"name"}, []string{"value", "updated_at"}, &offRow); err != nil {
+						return err
+					}
+				}
+			}
+
 			row := model.Setting{
 				Name:  key,
 				Value: encodeSettingValue(val),
@@ -666,6 +677,104 @@ func (s *SettingService) EffectiveBrandName(ctx context.Context) string {
 		return "Portal"
 	}
 	return name
+}
+
+func parseSettingBool(v any) (bool, bool) {
+	switch typed := v.(type) {
+	case bool:
+		return typed, true
+	case int:
+		return typed != 0, true
+	case int64:
+		return typed != 0, true
+	case float64:
+		return typed != 0, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "1", "true", "yes", "on":
+			return true, true
+		case "0", "false", "no", "off", "":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+// CaptchaConfig holds the resolved effective CAPTCHA provider and keys.
+type CaptchaConfig struct {
+	Enabled     bool
+	Provider    string // "turnstile" | "recaptcha" | "recaptcha-v3"
+	SiteKey     string
+	SecretKey   string
+	V3Threshold float64
+}
+
+// ResolveCaptchaConfig returns the effective CAPTCHA configuration, cleanly handling
+// migrated Xboard DBs and fresh settings where Turnstile keys are saved without manually
+// re-selecting captcha_type.
+func (s *SettingService) ResolveCaptchaConfig(ctx context.Context) CaptchaConfig {
+	enabled := s.GetBool(ctx, "captcha_enable", false) || s.GetBool(ctx, "recaptcha_enable", false)
+	threshold := s.GetFloat64(ctx, "recaptcha_v3_score_threshold", 0.5)
+	if !enabled {
+		return CaptchaConfig{Enabled: false, V3Threshold: threshold}
+	}
+
+	turnstileSite := strings.TrimSpace(s.GetString(ctx, "turnstile_site_key", ""))
+	turnstileSecret := strings.TrimSpace(s.GetString(ctx, "turnstile_secret_key", ""))
+	v3Site := strings.TrimSpace(s.GetString(ctx, "recaptcha_v3_site_key", ""))
+	v3Secret := strings.TrimSpace(s.GetString(ctx, "recaptcha_v3_secret_key", ""))
+	v2Site := strings.TrimSpace(s.GetString(ctx, "recaptcha_site_key", ""))
+	v2Secret := strings.TrimSpace(s.GetString(ctx, "recaptcha_key", ""))
+
+	provider := strings.ToLower(strings.TrimSpace(s.GetString(ctx, "captcha_type", "turnstile")))
+	switch provider {
+	case "turnstile", "recaptcha", "recaptcha-v3":
+	default:
+		provider = "turnstile"
+	}
+
+	hasKeys := func(p string) bool {
+		switch p {
+		case "turnstile":
+			return turnstileSite != "" || turnstileSecret != ""
+		case "recaptcha-v3":
+			return v3Site != "" || v3Secret != ""
+		default:
+			return v2Site != "" || v2Secret != ""
+		}
+	}
+
+	// Smart fallback: if selected provider has neither site nor secret key configured,
+	// auto-select a provider that actually has keys configured.
+	if !hasKeys(provider) {
+		switch {
+		case turnstileSite != "" || turnstileSecret != "":
+			provider = "turnstile"
+		case v3Site != "" || v3Secret != "":
+			provider = "recaptcha-v3"
+		case v2Site != "" || v2Secret != "":
+			provider = "recaptcha"
+		}
+	}
+
+	out := CaptchaConfig{
+		Enabled:     true,
+		Provider:    provider,
+		V3Threshold: threshold,
+	}
+	switch provider {
+	case "turnstile":
+		out.SiteKey = turnstileSite
+		out.SecretKey = turnstileSecret
+	case "recaptcha-v3":
+		out.SiteKey = v3Site
+		out.SecretKey = v3Secret
+	default:
+		out.Provider = "recaptcha"
+		out.SiteKey = v2Site
+		out.SecretKey = v2Secret
+	}
+	return out
 }
 
 // SubscribeURL builds the user's subscription URL using configured subscribe_url / app_url
