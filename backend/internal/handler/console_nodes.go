@@ -103,6 +103,7 @@ func (h *ConsoleNodesHandler) ListNodes(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
+	c.Header("Cache-Control", "no-store")
 	out := make([]gin.H, 0, len(list))
 	for _, n := range list {
 		out = append(out, formatConsoleNode(n))
@@ -212,17 +213,8 @@ func (h *ConsoleNodesHandler) CreateNode(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
-	st := h.serverSvc.GetNodeStatus(c.Request.Context(), srv.ID)
-	resp.OK(c, formatConsoleNode(nodesvc.ServerWithStatus{
-		Server:      *srv,
-		IsOnline:    st.IsOnline,
-		OnlineCount: st.OnlineCount,
-		LastCheckAt: st.LastCheckAt,
-		LastPushAt:  st.LastPushAt,
-		SyncChannel: st.SyncChannel,
-		Load:        st.Load,
-		Metrics:     st.Metrics,
-	}))
+	st := h.serverSvc.GetNodeStatusForServer(c.Request.Context(), srv)
+	resp.OK(c, formatConsoleNode(serverWithStatusFrom(srv, st)))
 }
 
 func (h *ConsoleNodesHandler) PutNodeOrReorder(c *gin.Context) {
@@ -258,17 +250,8 @@ func (h *ConsoleNodesHandler) PutNodeOrReorder(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
-	st := h.serverSvc.GetNodeStatus(c.Request.Context(), srv.ID)
-	resp.OK(c, formatConsoleNode(nodesvc.ServerWithStatus{
-		Server:      *srv,
-		IsOnline:    st.IsOnline,
-		OnlineCount: st.OnlineCount,
-		LastCheckAt: st.LastCheckAt,
-		LastPushAt:  st.LastPushAt,
-		SyncChannel: st.SyncChannel,
-		Load:        st.Load,
-		Metrics:     st.Metrics,
-	}))
+	st := h.serverSvc.GetNodeStatusForServer(c.Request.Context(), srv)
+	resp.OK(c, formatConsoleNode(serverWithStatusFrom(srv, st)))
 }
 
 func (h *ConsoleNodesHandler) PatchNode(c *gin.Context) {
@@ -300,17 +283,8 @@ func (h *ConsoleNodesHandler) PatchNode(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
-	st := h.serverSvc.GetNodeStatus(c.Request.Context(), srv.ID)
-	resp.OK(c, formatConsoleNode(nodesvc.ServerWithStatus{
-		Server:      *srv,
-		IsOnline:    st.IsOnline,
-		OnlineCount: st.OnlineCount,
-		LastCheckAt: st.LastCheckAt,
-		LastPushAt:  st.LastPushAt,
-		SyncChannel: st.SyncChannel,
-		Load:        st.Load,
-		Metrics:     st.Metrics,
-	}))
+	st := h.serverSvc.GetNodeStatusForServer(c.Request.Context(), srv)
+	resp.OK(c, formatConsoleNode(serverWithStatusFrom(srv, st)))
 }
 
 func (h *ConsoleNodesHandler) DeleteNode(c *gin.Context) {
@@ -625,6 +599,7 @@ func (h *ConsoleNodesHandler) ListHosts(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
+	c.Header("Cache-Control", "no-store")
 	q := strings.ToLower(strings.TrimSpace(c.Query("q")))
 	out := make([]gin.H, 0, len(list))
 	for _, m := range list {
@@ -750,19 +725,11 @@ func (h *ConsoleNodesHandler) GetHostNodes(c *gin.Context) {
 		writeErr(c, err)
 		return
 	}
+	c.Header("Cache-Control", "no-store")
 	out := make([]gin.H, 0, len(nodes))
-	for _, n := range nodes {
-		st := h.serverSvc.GetNodeStatus(ctx, n.ID)
-		out = append(out, formatConsoleNode(nodesvc.ServerWithStatus{
-			Server:      n,
-			IsOnline:    st.IsOnline,
-			OnlineCount: st.OnlineCount,
-			LastCheckAt: st.LastCheckAt,
-			LastPushAt:  st.LastPushAt,
-			SyncChannel: st.SyncChannel,
-			Load:        st.Load,
-			Metrics:     st.Metrics,
-		}))
+	for i := range nodes {
+		st := h.serverSvc.GetNodeStatusForServer(ctx, &nodes[i])
+		out = append(out, formatConsoleNode(serverWithStatusFrom(&nodes[i], st)))
 	}
 	resp.OK(c, out)
 }
@@ -837,6 +804,21 @@ func (h *ConsoleNodesHandler) GetHostMetrics(c *gin.Context) {
 	resp.OK(c, out)
 }
 
+func serverWithStatusFrom(srv *model.Server, st nodesvc.NodeStatusInfo) nodesvc.ServerWithStatus {
+	return nodesvc.ServerWithStatus{
+		Server:       *srv,
+		Status:       st.Status,
+		IsOnline:     st.IsOnline,
+		OnlineCount:  st.OnlineCount,
+		LastCheckAt:  st.LastCheckAt,
+		LastPushAt:   st.LastPushAt,
+		LastStatusAt: st.LastStatusAt,
+		SyncChannel:  st.SyncChannel,
+		Load:         st.Load,
+		Metrics:      st.Metrics,
+	}
+}
+
 func formatConsoleNode(n nodesvc.ServerWithStatus) gin.H {
 	groupIDs := n.GroupIDs.Int64s()
 	if groupIDs == nil {
@@ -857,9 +839,9 @@ func formatConsoleNode(n nodesvc.ServerWithStatus) gin.H {
 	if psMap == nil {
 		psMap = map[string]any{}
 	}
-	statusCode := 0
-	if n.IsOnline {
-		statusCode = 1
+	statusCode := n.Status
+	if statusCode == nodesvc.NodeStatusOffline && n.IsOnline {
+		statusCode = nodesvc.NodeStatusOnline
 	}
 
 	return gin.H{
@@ -886,7 +868,10 @@ func formatConsoleNode(n nodesvc.ServerWithStatus) gin.H {
 		"traffic_limit":     derefInt64(n.TransferEnable),
 		"online_users":      n.OnlineCount,
 		"status":            statusCode,
+		"available_status":  statusCode,
+		"is_online":         n.IsOnline,
 		"last_check_at":     int64PtrOrNil(n.LastCheckAt),
+		"last_push_at":      int64PtrOrNil(n.LastPushAt),
 		"load_status":       n.Load,
 		"protocol_settings": psMap,
 		"cert_config":       n.CertConfig,

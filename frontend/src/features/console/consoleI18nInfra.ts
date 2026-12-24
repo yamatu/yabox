@@ -1307,7 +1307,7 @@ const enUS: Record<InfraTranslationKey, string> = {
   'nodes.col.traffic': 'Traffic',
   'nodes.col.groups': 'Groups',
   'nodes.status.online': 'Online',
-  'nodes.status.abnormal': 'Idle',
+  'nodes.status.abnormal': 'Abnormal',
   'nodes.status.offline': 'Offline',
   'nodes.childOf': 'Child #{id}',
   'nodes.listenPort': 'Listen: {port}',

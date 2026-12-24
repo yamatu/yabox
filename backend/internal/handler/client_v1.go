@@ -1300,6 +1300,7 @@ func (h *ClientV1Handler) UserServerFetch(c *gin.Context) {
 		v1WriteErr(c, err)
 		return
 	}
+	c.Header("Cache-Control", "private, no-cache")
 	if etag != "" {
 		c.Header("ETag", etag)
 		if protocol.MatchesIfNoneMatch(c.GetHeader("If-None-Match"), etag) {

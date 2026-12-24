@@ -41,12 +41,14 @@ var ValidServerTypes = []string{
 	ProtocolMieru,
 }
 
-// NormalizeServerType canonicalizes protocol type aliases (v2ray -> vmess, hysteria2 -> hysteria).
+// NormalizeServerType canonicalizes protocol type aliases (v2ray -> vmess, ss -> shadowsocks, hysteria2/hy2/hy -> hysteria).
 func NormalizeServerType(t string) string {
 	switch strings.ToLower(strings.TrimSpace(t)) {
 	case "v2ray":
 		return ProtocolVMess
-	case "hysteria2", "hy2":
+	case "ss":
+		return ProtocolShadowsocks
+	case "hysteria2", "hy2", "hysteria1", "hy":
 		return ProtocolHysteria
 	default:
 		return strings.ToLower(strings.TrimSpace(t))

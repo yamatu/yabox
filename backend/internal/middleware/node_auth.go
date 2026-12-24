@@ -345,13 +345,13 @@ func (m *NodeAuthMiddleware) resolveServer(ctx context.Context, rawNodeID, rawNo
 	}
 
 	// 2. Fallback lookup by legacy (type, code) or unique code (supports V2Board migrated IDs).
-	var srv model.Server
-	q := m.db.WithContext(ctx).Where("code = ?", rawNodeID)
-	if normType != "" {
-		q = q.Where("type = ?", normType)
-	}
-	if err := q.First(&srv).Error; err == nil {
-		return &srv, true
+	var candidates []model.Server
+	if err := m.db.WithContext(ctx).Where("code = ?", rawNodeID).Find(&candidates).Error; err == nil {
+		for i := range candidates {
+			if normType == "" || model.NormalizeServerType(candidates[i].Type) == normType {
+				return &candidates[i], true
+			}
+		}
 	}
 
 	return nil, false

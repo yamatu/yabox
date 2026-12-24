@@ -31,8 +31,25 @@ type NodeSyncNotifier interface {
 	NotifyMachineNodes(ctx context.Context, machineID int64)
 }
 
-// Compile-time assertion that *NodeSyncService implements NodeSyncNotifier.
-var _ NodeSyncNotifier = (*NodeSyncService)(nil)
+// NodeConnectionChecker reports live in-memory WebSocket connection state without
+// expanding NodeSyncNotifier's contract for external mocks.
+type NodeConnectionChecker interface {
+	IsNodeConnected(serverID int64) bool
+	IsMachineConnected(machineID int64) bool
+}
+
+// Canonical proxy node availability status codes shared by Console API and UI.
+const (
+	NodeStatusOffline  = 0
+	NodeStatusOnline   = 1
+	NodeStatusAbnormal = 2
+)
+
+// Compile-time assertions that *NodeSyncService implements NodeSyncNotifier and NodeConnectionChecker.
+var (
+	_ NodeSyncNotifier      = (*NodeSyncService)(nil)
+	_ NodeConnectionChecker = (*NodeSyncService)(nil)
+)
 
 // NodeRosterUser is the compact per-user struct returned by {node}/roster and WS sync.users.
 type NodeRosterUser struct {
@@ -44,25 +61,29 @@ type NodeRosterUser struct {
 
 // NodeStatusInfo aggregates cached live node telemetry for console views and user endpoints.
 type NodeStatusInfo struct {
-	IsOnline    bool           `json:"is_online"`
-	OnlineCount int            `json:"online_count"`
-	LastCheckAt int64          `json:"last_check_at"`
-	LastPushAt  int64          `json:"last_push_at"`
-	SyncChannel string         `json:"sync_channel,omitempty"`
-	Load        map[string]any `json:"load,omitempty"`
-	Metrics     map[string]any `json:"metrics,omitempty"`
+	Status       int            `json:"status"` // 0=offline, 1=online, 2=abnormal
+	IsOnline     bool           `json:"is_online"`
+	OnlineCount  int            `json:"online_count"`
+	LastCheckAt  int64          `json:"last_check_at"`
+	LastPushAt   int64          `json:"last_push_at"`
+	LastStatusAt int64          `json:"last_status_at,omitempty"`
+	SyncChannel  string         `json:"sync_channel,omitempty"`
+	Load         map[string]any `json:"load,omitempty"`
+	Metrics      map[string]any `json:"metrics,omitempty"`
 }
 
 // ServerWithStatus wraps model.Server with live status telemetry.
 type ServerWithStatus struct {
 	model.Server
-	IsOnline    bool           `json:"is_online"`
-	OnlineCount int            `json:"online_count"`
-	LastCheckAt int64          `json:"last_check_at"`
-	LastPushAt  int64          `json:"last_push_at"`
-	SyncChannel string         `json:"sync_channel,omitempty"`
-	Load        map[string]any `json:"load,omitempty"`
-	Metrics     map[string]any `json:"metrics,omitempty"`
+	Status       int            `json:"status"`
+	IsOnline     bool           `json:"is_online"`
+	OnlineCount  int            `json:"online_count"`
+	LastCheckAt  int64          `json:"last_check_at"`
+	LastPushAt   int64          `json:"last_push_at"`
+	LastStatusAt int64          `json:"last_status_at,omitempty"`
+	SyncChannel  string         `json:"sync_channel,omitempty"`
+	Load         map[string]any `json:"load,omitempty"`
+	Metrics      map[string]any `json:"metrics,omitempty"`
 }
 
 // UserEndpointDTO is the safe public-facing node representation for User Portal {api}/me/endpoints.
@@ -149,6 +170,10 @@ func KeyServerLastCheckAt(serverID int64) string {
 
 func KeyServerLastPushAt(serverID int64) string {
 	return "server:last_push_at:" + strconv.FormatInt(serverID, 10)
+}
+
+func KeyServerLastStatusAt(serverID int64) string {
+	return "server:last_status_at:" + strconv.FormatInt(serverID, 10)
 }
 
 func KeyServerOnlineUser(serverID int64) string {

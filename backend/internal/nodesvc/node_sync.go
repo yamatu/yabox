@@ -27,7 +27,7 @@ const (
 	wsDefaultPing     = 55 * time.Second
 	wsHeartbeatTick   = 10 * time.Second
 	wsHeartbeatTTL    = 30 * time.Second
-	wsNodeAliveTTL    = 24 * time.Hour
+	wsNodeAliveTTL    = 5 * time.Minute
 	wsSendQueueSize   = 256
 	wsMaxMessageBytes = 4 * 1024 * 1024 // 4 MiB
 )
@@ -66,8 +66,9 @@ type wsClient struct {
 	send      chan []byte
 	closeOnce sync.Once
 	closed    atomic.Bool
-	mu        sync.Mutex
-	nodeIDs   map[int64]struct{} // bound nodes for machine mode
+	mu               sync.Mutex
+	nodeIDs          map[int64]struct{} // bound nodes for machine mode
+	lastMachineTouch int64
 }
 
 func (c *wsClient) enqueue(payload []byte) bool {
@@ -207,6 +208,26 @@ func (s *NodeSyncService) IsWSActive(ctx context.Context) bool {
 	return false
 }
 
+// IsNodeConnected reports whether serverID currently has at least one live local WebSocket session.
+func (s *NodeSyncService) IsNodeConnected(serverID int64) bool {
+	if serverID <= 0 {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.nodes[serverID]) > 0
+}
+
+// IsMachineConnected reports whether machineID currently has at least one live local WebSocket session.
+func (s *NodeSyncService) IsMachineConnected(machineID int64) bool {
+	if machineID <= 0 {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.machines[machineID]) > 0
+}
+
 // Stats returns live WebSocket hub metrics for the Console Dashboard.
 func (s *NodeSyncService) Stats() NodeSyncStats {
 	s.mu.RLock()
@@ -308,6 +329,8 @@ func (s *NodeSyncService) registerClient(ctx context.Context, cl *wsClient) {
 		if s.deviceSvc != nil {
 			_ = s.deviceSvc.ClearNodeDevices(ctx, cl.nodeID)
 		}
+	} else if cl.mode == "machine" && cl.machineID > 0 {
+		s.touchMachineLastSeen(ctx, cl)
 	}
 }
 
@@ -461,6 +484,7 @@ func (s *NodeSyncService) readPump(ctx context.Context, cl *wsClient) {
 	_ = cl.conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
 	cl.conn.SetPongHandler(func(string) error {
 		_ = cl.conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
+		s.markClientAlive(ctx, cl)
 		return nil
 	})
 
@@ -514,15 +538,14 @@ func (s *NodeSyncService) handleInboundMessage(ctx context.Context, cl *wsClient
 		return
 	}
 
+	s.markClientAlive(ctx, cl)
+
 	event := strings.ToLower(strings.TrimSpace(msg.Event))
 	switch event {
 	case "ping":
 		s.sendFrame(cl, "pong", nil)
 		return
 	case "pong":
-		if cl.nodeID > 0 {
-			s.markNodeWSAlive(ctx, cl.nodeID, cl.channel)
-		}
 		return
 	case "handshake":
 		s.sendFrame(cl, "auth.success", map[string]any{
@@ -890,19 +913,77 @@ func (s *NodeSyncService) markNodeWSAlive(ctx context.Context, nodeID int64, cha
 	}
 }
 
+func (s *NodeSyncService) markClientAlive(ctx context.Context, cl *wsClient) {
+	if cl == nil {
+		return
+	}
+	if cl.mode == "machine" {
+		s.touchMachineLastSeen(ctx, cl)
+		cl.mu.Lock()
+		nids := make([]int64, 0, len(cl.nodeIDs))
+		for nid := range cl.nodeIDs {
+			nids = append(nids, nid)
+		}
+		cl.mu.Unlock()
+		for _, nid := range nids {
+			s.markNodeWSAlive(ctx, nid, cl.channel)
+		}
+		return
+	}
+	if cl.nodeID > 0 {
+		s.markNodeWSAlive(ctx, cl.nodeID, cl.channel)
+	}
+}
+
+func (s *NodeSyncService) touchMachineLastSeen(ctx context.Context, cl *wsClient) {
+	if s.db == nil || cl == nil || cl.machineID <= 0 {
+		return
+	}
+	nowUnix := time.Now().Unix()
+	cl.mu.Lock()
+	if nowUnix-cl.lastMachineTouch < 30 {
+		cl.mu.Unlock()
+		return
+	}
+	cl.lastMachineTouch = nowUnix
+	cl.mu.Unlock()
+
+	_ = s.db.WithContext(ctx).
+		Model(&model.ServerMachine{}).
+		Where("id = ?", cl.machineID).
+		UpdateColumn("last_seen_at", nowUnix).Error
+}
+
+func (s *NodeSyncService) refreshConnectedClientsAlive(ctx context.Context) {
+	s.mu.RLock()
+	all := make([]*wsClient, 0, len(s.clients))
+	for cl := range s.clients {
+		all = append(all, cl)
+	}
+	s.mu.RUnlock()
+	for _, cl := range all {
+		s.markClientAlive(ctx, cl)
+	}
+}
+
 func (s *NodeSyncService) runMaintenanceLoop(ctx context.Context) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(wsHeartbeatTick)
 	defer ticker.Stop()
 
+	ticks := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			ticks++
 			if s.store != nil {
 				_ = s.store.Set(ctx, KeyWSHeartbeat, strconv.FormatInt(time.Now().Unix(), 10), wsHeartbeatTTL)
 				s.drainPendingDevicePushes(ctx)
+			}
+			if ticks%3 == 0 {
+				s.refreshConnectedClientsAlive(ctx)
 			}
 		}
 	}

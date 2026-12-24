@@ -95,6 +95,7 @@ func runServe(args []string) error {
 
 	serverSvc.SetNotifier(syncSvc)
 	machineSvc.SetNotifier(syncSvc)
+	machineSvc.SetServerService(serverSvc)
 	services.SetNodeSync(syncSvc)
 
 	// 5. Wire worker pool and cron scheduler.

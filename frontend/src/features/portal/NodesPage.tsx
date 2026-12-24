@@ -25,6 +25,7 @@ export function NodesPage() {
   const endpointsQuery = useQuery({
     queryKey: ['portal', 'endpoints'],
     queryFn: getPortalEndpoints,
+    refetchInterval: 30_000,
   });
 
   const endpoints = endpointsQuery.data ?? [];

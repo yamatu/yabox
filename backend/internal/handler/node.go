@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -309,6 +310,9 @@ func (h *NodeHandler) processTrafficPush(c *gin.Context) bool {
 		resp.BadRequest(c, resp.CodeInvalidInput, "Unable to read payload")
 		return false
 	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		raw = []byte("{}")
+	}
 	deltas, reportedUsers, err := nodesvc.ParseTrafficPayloadWithCount(raw)
 	if err != nil {
 		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid telemetry payload")
@@ -353,6 +357,9 @@ func (h *NodeHandler) processAlivePush(c *gin.Context) bool {
 	if err != nil {
 		resp.BadRequest(c, resp.CodeInvalidInput, "Unable to read payload")
 		return false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		raw = []byte("{}")
 	}
 	aliveMap, err := nodesvc.ParseAlivePayload(raw)
 	if err != nil {
@@ -416,7 +423,7 @@ func (h *NodeHandler) processNodeHealth(c *gin.Context) bool {
 		return false
 	}
 	var payload map[string]any
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	if err := c.ShouldBindJSON(&payload); err != nil && !errors.Is(err, io.EOF) {
 		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid health payload")
 		return false
 	}

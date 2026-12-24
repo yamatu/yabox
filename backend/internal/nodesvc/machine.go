@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 )
 
 const (
-	machineOnlineThreshold = 120 // seconds since last_seen_at
+	machineOnlineThreshold = 300 // seconds since last_seen_at (matches 5-min heartbeat window)
 	machineHistoryMaxAge   = 24 * time.Hour
 )
 
@@ -26,9 +27,10 @@ var (
 // MachineService manages VPS ServerMachine fleet CRUD, token rotation,
 // install script/config generation, node binding, and 24h load history tracking.
 type MachineService struct {
-	db    *gorm.DB
-	store cache.Store
-	sync  NodeSyncNotifier
+	db        *gorm.DB
+	store     cache.Store
+	sync      NodeSyncNotifier
+	serverSvc *ServerService
 }
 
 // NewMachineService creates a MachineService.
@@ -45,6 +47,11 @@ func (s *MachineService) SetNotifier(sync NodeSyncNotifier) {
 	s.sync = sync
 }
 
+// SetServerService wires ServerService so ListMachines can detect live bound V2bX nodes.
+func (s *MachineService) SetServerService(srv *ServerService) {
+	s.serverSvc = srv
+}
+
 // ListMachines returns all host machines with bound node counts and online indicators.
 func (s *MachineService) ListMachines(ctx context.Context) ([]MachineSummary, error) {
 	var machines []model.ServerMachine
@@ -52,33 +59,93 @@ func (s *MachineService) ListMachines(ctx context.Context) ([]MachineSummary, er
 		return nil, err
 	}
 
-	type countRow struct {
+	type boundRow struct {
+		ID        int64
 		MachineID int64
-		Cnt       int64
 	}
-	var counts []countRow
+	var boundRows []boundRow
 	_ = s.db.WithContext(ctx).
 		Model(&model.Server{}).
-		Select("machine_id, COUNT(*) as cnt").
+		Select("id, machine_id").
 		Where("machine_id IS NOT NULL").
-		Group("machine_id").
-		Scan(&counts).Error
-	countMap := make(map[int64]int64, len(counts))
-	for _, c := range counts {
-		countMap[c.MachineID] = c.Cnt
+		Scan(&boundRows).Error
+	boundMap := make(map[int64][]int64)
+	for _, r := range boundRows {
+		boundMap[r.MachineID] = append(boundMap[r.MachineID], r.ID)
 	}
 
+	cc, hasCC := s.sync.(NodeConnectionChecker)
 	now := time.Now().Unix()
 	out := make([]MachineSummary, len(machines))
 	for i, m := range machines {
-		online := m.LastSeenAt != nil && (now-*m.LastSeenAt) <= machineOnlineThreshold
+		boundIDs := boundMap[m.ID]
+		lastSeen := m.LastSeenAt
+		online := m.IsActive && lastSeen != nil && (now-*lastSeen) <= machineOnlineThreshold
+
+		if m.IsActive && hasCC && cc.IsMachineConnected(m.ID) {
+			online = true
+			if lastSeen == nil || now > *lastSeen {
+				ts := now
+				lastSeen = &ts
+			}
+		}
+
+		// Stock V2bX nodes bound to a host machine poll with server_token (without machine_id),
+		// so treat an active host machine as online whenever any of its bound nodes is online.
+		if m.IsActive && len(boundIDs) > 0 {
+			for _, nid := range boundIDs {
+				nodeOnline, nodeHeartbeat := s.boundNodeLiveStatus(ctx, nid, now)
+				if nodeOnline {
+					online = true
+				}
+				if nodeHeartbeat > 0 && (lastSeen == nil || nodeHeartbeat > *lastSeen) {
+					ts := nodeHeartbeat
+					lastSeen = &ts
+				}
+			}
+		}
+
+		mCopy := m
+		mCopy.LastSeenAt = lastSeen
 		out[i] = MachineSummary{
-			ServerMachine: m,
-			NodesCount:    countMap[m.ID],
+			ServerMachine: mCopy,
+			NodesCount:    int64(len(boundIDs)),
 			IsOnline:      online,
 		}
 	}
 	return out, nil
+}
+
+func (s *MachineService) boundNodeLiveStatus(ctx context.Context, nodeID, now int64) (bool, int64) {
+	if s.serverSvc != nil {
+		st := s.serverSvc.GetNodeStatus(ctx, nodeID)
+		return st.IsOnline, st.LastCheckAt
+	}
+	if s.store == nil || nodeID <= 0 {
+		return false, 0
+	}
+	var latest int64
+	for _, key := range []string{
+		KeyServerLastCheckAt(nodeID),
+		KeyServerLastPushAt(nodeID),
+		KeyServerLastStatusAt(nodeID),
+	} {
+		if v, ok, _ := s.store.Get(ctx, key); ok {
+			if ts, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && ts > latest {
+				latest = ts
+			}
+		}
+	}
+	if v, ok, _ := s.store.Get(ctx, KeyNodeWSAlive(nodeID)); ok {
+		ts, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if ts == 0 || now-ts <= machineOnlineThreshold {
+			if ts > latest {
+				latest = ts
+			}
+			return true, latest
+		}
+	}
+	return latest > 0 && now-latest <= machineOnlineThreshold, latest
 }
 
 // GetMachine returns a single ServerMachine by ID.

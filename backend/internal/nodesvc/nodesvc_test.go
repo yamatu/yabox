@@ -311,3 +311,134 @@ func TestServerAndMachineServicesCRUDAndNotifications(t *testing.T) {
 		t.Fatalf("expected BatchDeleteNodes to trigger NotifyMachineNodes")
 	}
 }
+
+type staticSettings map[string]int
+
+func (s staticSettings) GetString(_ context.Context, _, def string) string { return def }
+func (s staticSettings) GetInt(_ context.Context, key string, def int) int {
+	if v, ok := s[key]; ok {
+		return v
+	}
+	return def
+}
+func (s staticSettings) GetInt64(_ context.Context, _ string, def int64) int64     { return def }
+func (s staticSettings) GetFloat64(_ context.Context, _ string, def float64) float64 { return def }
+func (s staticSettings) GetBool(_ context.Context, _ string, def bool) bool        { return def }
+func (s staticSettings) GetJSON(_ context.Context, _ string, _ any) bool           { return false }
+
+func TestNodeOnlineStatusIdleParentDynamicWindowAndHostBinding(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	store := cache.NewMemoryStore("test:")
+	defer func() { _ = store.Close() }()
+
+	// Custom slow pull interval (180s) -> freshWindow = max(300, 180*3+60) = 600s!
+	settings := staticSettings{"server_pull_interval": 180}
+	srvSvc := NewServerService(db, store, settings, nil)
+	machSvc := NewMachineService(db, store, nil)
+	machSvc.SetServerService(srvSvc)
+
+	clock := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	srvSvc.SetClock(func() time.Time { return clock })
+
+	host, err := machSvc.CreateMachine(ctx, "tokyo-vps-01", nil, true)
+	if err != nil {
+		t.Fatalf("CreateMachine: %v", err)
+	}
+
+	parent, err := srvSvc.CreateNode(ctx, &model.Server{
+		Type:       model.ProtocolHysteria,
+		Name:       "Parent-Hy2",
+		Host:       "hy2.example.com",
+		Port:       "8443",
+		ServerPort: 8443,
+		GroupIDs:   model.StringIDSlice{"1"},
+		MachineID:  &host.ID,
+		Show:       true,
+	})
+	if err != nil {
+		t.Fatalf("CreateNode parent: %v", err)
+	}
+
+	child, err := srvSvc.CreateNode(ctx, &model.Server{
+		Type:       model.ProtocolHysteria,
+		Name:       "Child-Relay-Hy2",
+		Host:       "relay.example.com",
+		Port:       "9443",
+		ServerPort: 9443,
+		ParentID:   &parent.ID,
+		GroupIDs:   model.StringIDSlice{"1"},
+		Show:       true,
+	})
+	if err != nil {
+		t.Fatalf("CreateNode child: %v", err)
+	}
+
+	// 1. Freshly created nodes without heartbeat -> OFFLINE (status=0, is_online=false).
+	stInit := srvSvc.GetNodeStatusForServer(ctx, parent)
+	if stInit.IsOnline || stInit.Status != NodeStatusOffline {
+		t.Fatalf("expected initial parent offline, got %+v", stInit)
+	}
+	stChildInit := srvSvc.GetNodeStatusForServer(ctx, child)
+	if stChildInit.IsOnline || stChildInit.Status != NodeStatusOffline {
+		t.Fatalf("expected initial child offline, got %+v", stChildInit)
+	}
+
+	// 2. Idle V2bX node calls ONLY TouchNode + RecordNodeStatus (ZERO RecordNodePush!) -> ONLINE (status=1)!
+	srvSvc.RecordNodeStatus(ctx, parent.ID, map[string]any{"cpu": 12.5}, nil, "yabox_edge_http")
+	stParent := srvSvc.GetNodeStatusForServer(ctx, parent)
+	if !stParent.IsOnline || stParent.Status != NodeStatusOnline || stParent.LastPushAt != 0 {
+		t.Fatalf("expected idle parent ONLINE (status=1, is_online=true, last_push_at=0), got %+v", stParent)
+	}
+
+	// 3. Child node with parent_id automatically inherits ONLINE status!
+	stChild := srvSvc.GetNodeStatusForServer(ctx, child)
+	if !stChild.IsOnline || stChild.Status != NodeStatusOnline || stChild.LastCheckAt != stParent.LastCheckAt {
+		t.Fatalf("expected child node to inherit parent ONLINE status, got %+v", stChild)
+	}
+	// Also verify GetNodeStatus(ctx, child.ID) (ID-only lookup) inherits parent status.
+	stChildByID := srvSvc.GetNodeStatus(ctx, child.ID)
+	if !stChildByID.IsOnline || stChildByID.Status != NodeStatusOnline {
+		t.Fatalf("expected GetNodeStatus(child.ID) to inherit ONLINE status, got %+v", stChildByID)
+	}
+
+	// 4. Bound Host Machine shows ONLINE even without direct /host/status calls!
+	machines, err := machSvc.ListMachines(ctx)
+	if err != nil || len(machines) != 1 {
+		t.Fatalf("ListMachines: err=%v len=%d", err, len(machines))
+	}
+	if !machines[0].IsOnline || machines[0].LastSeenAt == nil || *machines[0].LastSeenAt != stParent.LastCheckAt {
+		t.Fatalf("expected host with online bound V2bX node to be ONLINE, got %+v", machines[0])
+	}
+
+	// 5. Explicit unhealthy status payload -> ABNORMAL (status=2, is_online=false).
+	srvSvc.RecordNodeStatus(ctx, parent.ID, map[string]any{"cpu": 99.0, "kernel_status": false}, nil, "yabox_edge_http")
+	stAbn := srvSvc.GetNodeStatusForServer(ctx, parent)
+	if stAbn.IsOnline || stAbn.Status != NodeStatusAbnormal {
+		t.Fatalf("expected abnormal status=2 on kernel_status=false, got %+v", stAbn)
+	}
+	// Recover to healthy status -> ONLINE (status=1, is_online=true).
+	srvSvc.RecordNodeStatus(ctx, parent.ID, map[string]any{"cpu": 15.0, "kernel_status": true}, nil, "yabox_edge_http")
+	stRec := srvSvc.GetNodeStatusForServer(ctx, parent)
+	if !stRec.IsOnline || stRec.Status != NodeStatusOnline {
+		t.Fatalf("expected recovered parent ONLINE, got %+v", stRec)
+	}
+
+	// 6. Still online at +500s (inside dynamic 600s freshWindow for pull_interval=180s).
+	clock = clock.Add(500 * time.Second)
+	stWithin := srvSvc.GetNodeStatusForServer(ctx, parent)
+	if !stWithin.IsOnline || stWithin.Status != NodeStatusOnline {
+		t.Fatalf("expected parent still ONLINE at +500s (<600s freshWindow), got %+v", stWithin)
+	}
+
+	// 7. Advance past dynamic 600s freshWindow (+601s total) -> both parent and child transition to OFFLINE!
+	clock = clock.Add(101 * time.Second)
+	stExpParent := srvSvc.GetNodeStatusForServer(ctx, parent)
+	stExpChild := srvSvc.GetNodeStatusForServer(ctx, child)
+	if stExpParent.IsOnline || stExpParent.Status != NodeStatusOffline {
+		t.Fatalf("expected parent OFFLINE after freshWindow expiry, got %+v", stExpParent)
+	}
+	if stExpChild.IsOnline || stExpChild.Status != NodeStatusOffline {
+		t.Fatalf("expected child OFFLINE after parent freshWindow expiry, got %+v", stExpChild)
+	}
+}

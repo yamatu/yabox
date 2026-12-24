@@ -38,6 +38,7 @@ type ServerService struct {
 	store    cache.Store
 	settings SettingReader
 	sync     NodeSyncNotifier
+	nowFn    func() time.Time
 }
 
 // NewServerService constructs a ServerService.
@@ -47,7 +48,44 @@ func NewServerService(db *gorm.DB, store cache.Store, settings SettingReader, sy
 		store:    store,
 		settings: settings,
 		sync:     sync,
+		nowFn:    time.Now,
 	}
+}
+
+// SetClock overrides the time source (intended for deterministic unit tests).
+func (s *ServerService) SetClock(fn func() time.Time) {
+	if fn != nil {
+		s.nowFn = fn
+	}
+}
+
+func (s *ServerService) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+func (s *ServerService) onlineFreshWindow(ctx context.Context) int64 {
+	window := int64(serverOnlineThreshold)
+	if s.settings != nil {
+		pullInterval := s.settings.GetInt(ctx, "server_pull_interval", 60)
+		if pullInterval > 0 {
+			if dyn := int64(pullInterval)*3 + 60; dyn > window {
+				window = dyn
+			}
+		}
+	}
+	return window
+}
+
+func (s *ServerService) statusCacheTTL(ctx context.Context) time.Duration {
+	ttl := serverStatusCacheTTL
+	minTTL := time.Duration(s.onlineFreshWindow(ctx))*time.Second + 10*time.Minute
+	if minTTL > ttl {
+		ttl = minTTL
+	}
+	return ttl
 }
 
 // SetNotifier wires the NodeSyncNotifier after construction if needed to break initialization cycles.
@@ -83,16 +121,18 @@ func (s *ServerService) ListNodes(ctx context.Context, filter NodeFilter) ([]Ser
 
 	out := make([]ServerWithStatus, len(rows))
 	for i := range rows {
-		st := s.GetNodeStatus(ctx, rows[i].ID)
+		st := s.GetNodeStatusForServer(ctx, &rows[i])
 		out[i] = ServerWithStatus{
-			Server:      rows[i],
-			IsOnline:    st.IsOnline,
-			OnlineCount: st.OnlineCount,
-			LastCheckAt: st.LastCheckAt,
-			LastPushAt:  st.LastPushAt,
-			SyncChannel: st.SyncChannel,
-			Load:        st.Load,
-			Metrics:     st.Metrics,
+			Server:       rows[i],
+			Status:       st.Status,
+			IsOnline:     st.IsOnline,
+			OnlineCount:  st.OnlineCount,
+			LastCheckAt:  st.LastCheckAt,
+			LastPushAt:   st.LastPushAt,
+			LastStatusAt: st.LastStatusAt,
+			SyncChannel:  st.SyncChannel,
+			Load:         st.Load,
+			Metrics:      st.Metrics,
 		}
 	}
 	return out, nil
@@ -118,13 +158,13 @@ func (s *ServerService) GetServerByCodeOrID(ctx context.Context, idOrCode, nodeT
 	}
 
 	// Prefer code match first for migrated V2Board node IDs.
-	var byCode model.Server
-	q := s.db.WithContext(ctx).Where("code = ?", idOrCode)
-	if normType != "" {
-		q = q.Where("type = ?", normType)
-	}
-	if err := q.First(&byCode).Error; err == nil {
-		return &byCode, nil
+	var byCodeRows []model.Server
+	if err := s.db.WithContext(ctx).Where("code = ?", idOrCode).Find(&byCodeRows).Error; err == nil {
+		for i := range byCodeRows {
+			if normType == "" || model.NormalizeServerType(byCodeRows[i].Type) == normType {
+				return &byCodeRows[i], nil
+			}
+		}
 	}
 
 	if id, err := strconv.ParseInt(strings.TrimSpace(idOrCode), 10, 64); err == nil && id > 0 {
@@ -655,21 +695,24 @@ func (s *ServerService) TouchNode(ctx context.Context, serverID int64, channel s
 	if s.store == nil || serverID <= 0 {
 		return
 	}
-	nowStr := strconv.FormatInt(time.Now().Unix(), 10)
-	_ = s.store.Set(ctx, KeyServerLastCheckAt(serverID), nowStr, serverStatusCacheTTL)
+	nowStr := strconv.FormatInt(s.now().Unix(), 10)
+	ttl := s.statusCacheTTL(ctx)
+	_ = s.store.Set(ctx, KeyServerLastCheckAt(serverID), nowStr, ttl)
 	if strings.TrimSpace(channel) != "" {
 		_ = s.store.Set(ctx, KeyServerChannel(serverID), strings.TrimSpace(channel), 24*time.Hour)
 	}
 }
 
-// RecordNodePush records a node's last_push_at and online_count reported by traffic push.
+// RecordNodePush records a node's last_push_at, refreshes last_check_at, and records online_count.
 func (s *ServerService) RecordNodePush(ctx context.Context, serverID int64, userCount int) {
 	if s.store == nil || serverID <= 0 {
 		return
 	}
-	nowStr := strconv.FormatInt(time.Now().Unix(), 10)
-	_ = s.store.Set(ctx, KeyServerLastPushAt(serverID), nowStr, serverStatusCacheTTL)
-	_ = s.store.Set(ctx, KeyServerOnlineUser(serverID), strconv.Itoa(userCount), serverStatusCacheTTL)
+	nowStr := strconv.FormatInt(s.now().Unix(), 10)
+	ttl := s.statusCacheTTL(ctx)
+	_ = s.store.Set(ctx, KeyServerLastCheckAt(serverID), nowStr, ttl)
+	_ = s.store.Set(ctx, KeyServerLastPushAt(serverID), nowStr, ttl)
+	_ = s.store.Set(ctx, KeyServerOnlineUser(serverID), strconv.Itoa(userCount), ttl)
 }
 
 // RecordNodeStatus stores load and optional runtime metrics for serverID in cache.
@@ -678,56 +721,215 @@ func (s *ServerService) RecordNodeStatus(ctx context.Context, serverID int64, lo
 	if s.store == nil || serverID <= 0 {
 		return
 	}
+	nowStr := strconv.FormatInt(s.now().Unix(), 10)
+	ttl := s.statusCacheTTL(ctx)
+	_ = s.store.Set(ctx, KeyServerLastStatusAt(serverID), nowStr, ttl)
 	if len(load) > 0 {
 		if b, err := json.Marshal(load); err == nil {
-			_ = s.store.Set(ctx, KeyServerLoad(serverID), string(b), serverStatusCacheTTL)
+			_ = s.store.Set(ctx, KeyServerLoad(serverID), string(b), ttl)
 		}
 	}
 	if len(metrics) > 0 {
 		if b, err := json.Marshal(metrics); err == nil {
-			_ = s.store.Set(ctx, KeyServerMetrics(serverID), string(b), serverStatusCacheTTL)
+			_ = s.store.Set(ctx, KeyServerMetrics(serverID), string(b), ttl)
 		}
 	}
 }
 
-// GetNodeStatus retrieves live cached status telemetry for serverID.
+// GetNodeStatus retrieves live cached status telemetry for serverID, automatically inheriting
+// from parent_id when serverID is a relay/child node without its own active daemon heartbeat.
 func (s *ServerService) GetNodeStatus(ctx context.Context, serverID int64) NodeStatusInfo {
+	if serverID <= 0 {
+		return NodeStatusInfo{}
+	}
+	now := s.now().Unix()
+	freshWindow := s.onlineFreshWindow(ctx)
+	direct := s.readDirectNodeStatus(ctx, serverID, now, freshWindow)
+	if direct.IsOnline || direct.Status == NodeStatusAbnormal || s.db == nil {
+		return direct
+	}
+
+	parentID := s.lookupParentID(ctx, serverID)
+	if parentID <= 0 || parentID == serverID {
+		return direct
+	}
+	return s.resolveInheritedStatus(ctx, direct, serverID, parentID, now, freshWindow)
+}
+
+// GetNodeStatusForServer retrieves live status telemetry for srv, avoiding extra DB lookups
+// for root nodes while inheriting live heartbeats from parent_id on child/relay nodes.
+func (s *ServerService) GetNodeStatusForServer(ctx context.Context, srv *model.Server) NodeStatusInfo {
+	if srv == nil || srv.ID <= 0 {
+		return NodeStatusInfo{}
+	}
+	now := s.now().Unix()
+	freshWindow := s.onlineFreshWindow(ctx)
+	direct := s.readDirectNodeStatus(ctx, srv.ID, now, freshWindow)
+	if direct.IsOnline || direct.Status == NodeStatusAbnormal {
+		return direct
+	}
+	if srv.ParentID == nil || *srv.ParentID <= 0 || *srv.ParentID == srv.ID {
+		return direct
+	}
+	return s.resolveInheritedStatus(ctx, direct, srv.ID, *srv.ParentID, now, freshWindow)
+}
+
+func (s *ServerService) resolveInheritedStatus(ctx context.Context, direct NodeStatusInfo, childID, parentID, now, freshWindow int64) NodeStatusInfo {
+	visited := map[int64]struct{}{childID: {}}
+	best := direct
+	curID := parentID
+	for depth := 0; depth < 4 && curID > 0; depth++ {
+		if _, seen := visited[curID]; seen {
+			break
+		}
+		visited[curID] = struct{}{}
+		parentStatus := s.readDirectNodeStatus(ctx, curID, now, freshWindow)
+		if parentStatus.IsOnline || parentStatus.Status == NodeStatusAbnormal {
+			return parentStatus
+		}
+		if parentStatus.LastCheckAt > best.LastCheckAt {
+			best = parentStatus
+		}
+		if s.db == nil {
+			break
+		}
+		curID = s.lookupParentID(ctx, curID)
+	}
+	return best
+}
+
+func (s *ServerService) lookupParentID(ctx context.Context, serverID int64) int64 {
+	if s.db == nil || serverID <= 0 {
+		return 0
+	}
+	var row struct {
+		ParentID *int64
+	}
+	if err := s.db.WithContext(ctx).Model(&model.Server{}).Select("parent_id").Where("id = ?", serverID).Take(&row).Error; err != nil {
+		return 0
+	}
+	if row.ParentID == nil {
+		return 0
+	}
+	return *row.ParentID
+}
+
+func (s *ServerService) readDirectNodeStatus(ctx context.Context, serverID, now, freshWindow int64) NodeStatusInfo {
 	var info NodeStatusInfo
-	if s.store == nil || serverID <= 0 {
+	if serverID <= 0 {
 		return info
 	}
-	if v, ok, _ := s.store.Get(ctx, KeyServerLastCheckAt(serverID)); ok {
-		info.LastCheckAt, _ = strconv.ParseInt(v, 10, 64)
+
+	var wsTS int64
+	wsConnected := false
+	if cc, ok := s.sync.(NodeConnectionChecker); ok && cc.IsNodeConnected(serverID) {
+		wsConnected = true
 	}
-	if v, ok, _ := s.store.Get(ctx, KeyServerLastPushAt(serverID)); ok {
-		info.LastPushAt, _ = strconv.ParseInt(v, 10, 64)
-	}
-	if v, ok, _ := s.store.Get(ctx, KeyServerOnlineUser(serverID)); ok {
-		info.OnlineCount, _ = strconv.Atoi(v)
-	}
-	if v, ok, _ := s.store.Get(ctx, KeyServerChannel(serverID)); ok {
-		info.SyncChannel = v
-	}
-	if v, ok, _ := s.store.Get(ctx, KeyServerLoad(serverID)); ok {
-		var m map[string]any
-		if json.Unmarshal([]byte(v), &m) == nil {
-			info.Load = m
+
+	if s.store != nil {
+		if v, ok, _ := s.store.Get(ctx, KeyServerLastCheckAt(serverID)); ok {
+			info.LastCheckAt, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
 		}
-	}
-	if v, ok, _ := s.store.Get(ctx, KeyServerMetrics(serverID)); ok {
-		var m map[string]any
-		if json.Unmarshal([]byte(v), &m) == nil {
-			info.Metrics = m
+		if v, ok, _ := s.store.Get(ctx, KeyServerLastPushAt(serverID)); ok {
+			info.LastPushAt, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		}
+		if v, ok, _ := s.store.Get(ctx, KeyServerLastStatusAt(serverID)); ok {
+			info.LastStatusAt, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		}
+		if v, ok, _ := s.store.Get(ctx, KeyServerOnlineUser(serverID)); ok {
+			info.OnlineCount, _ = strconv.Atoi(strings.TrimSpace(v))
+		}
+		if v, ok, _ := s.store.Get(ctx, KeyServerChannel(serverID)); ok {
+			info.SyncChannel = v
+		}
+		if v, ok, _ := s.store.Get(ctx, KeyServerLoad(serverID)); ok {
+			var m map[string]any
+			if json.Unmarshal([]byte(v), &m) == nil {
+				info.Load = m
+			}
+		}
+		if v, ok, _ := s.store.Get(ctx, KeyServerMetrics(serverID)); ok {
+			var m map[string]any
+			if json.Unmarshal([]byte(v), &m) == nil {
+				info.Metrics = m
+			}
+		}
+		if v, wsAlive, _ := s.store.Get(ctx, KeyNodeWSAlive(serverID)); wsAlive {
+			parsedTS, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if parsedTS == 0 || now-parsedTS <= freshWindow {
+				wsConnected = true
+				wsTS = parsedTS
+			}
 		}
 	}
 
-	now := time.Now().Unix()
-	if info.LastCheckAt > 0 && now-info.LastCheckAt <= serverOnlineThreshold {
-		info.IsOnline = true
-	} else if _, wsAlive, _ := s.store.Get(ctx, KeyNodeWSAlive(serverID)); wsAlive {
+	latestHeartbeat := maxInt64(info.LastCheckAt, info.LastPushAt, info.LastStatusAt, wsTS)
+	if latestHeartbeat > info.LastCheckAt {
+		info.LastCheckAt = latestHeartbeat
+	}
+	if wsConnected && info.LastCheckAt == 0 {
+		info.LastCheckAt = now
+	}
+
+	alive := wsConnected || (latestHeartbeat > 0 && now-latestHeartbeat <= freshWindow)
+	switch {
+	case !alive:
+		info.Status = NodeStatusOffline
+		info.IsOnline = false
+	case isLoadExplicitlyUnhealthy(info.Load):
+		info.Status = NodeStatusAbnormal
+		info.IsOnline = false
+	default:
+		info.Status = NodeStatusOnline
 		info.IsOnline = true
 	}
 	return info
+}
+
+func maxInt64(vals ...int64) int64 {
+	var best int64
+	for _, v := range vals {
+		if v > best {
+			best = v
+		}
+	}
+	return best
+}
+
+func isLoadExplicitlyUnhealthy(load map[string]any) bool {
+	if len(load) == 0 {
+		return false
+	}
+	if ks, ok := load["kernel_status"]; ok && ks != nil {
+		switch v := ks.(type) {
+		case bool:
+			if !v {
+				return true
+			}
+		case string:
+			low := strings.ToLower(strings.TrimSpace(v))
+			if low == "false" || low == "0" || low == "error" || low == "unhealthy" || low == "down" || low == "stopped" || low == "failed" {
+				return true
+			}
+		case float64:
+			if v == 0 {
+				return true
+			}
+		}
+	}
+	if healthy, ok := load["healthy"].(bool); ok && !healthy {
+		return true
+	}
+	if st, ok := load["status"].(string); ok {
+		low := strings.ToLower(strings.TrimSpace(st))
+		if low == "error" || low == "unhealthy" || low == "degraded" || low == "failed" {
+			return true
+		}
+	}
+	if errMsg, ok := load["error"].(string); ok && strings.TrimSpace(errMsg) != "" {
+		return true
+	}
+	return false
 }
 
 // ListUserVisibleEndpoints returns the portal node list + deterministic ETag for user.
@@ -747,11 +949,11 @@ func (s *ServerService) ListUserVisibleEndpoints(ctx context.Context, user *mode
 		return nil, "", err
 	}
 
-	now := time.Now()
+	now := s.now()
 	out := make([]UserEndpointDTO, 0, len(servers))
 	for i := range servers {
 		srv := &servers[i]
-		st := s.GetNodeStatus(ctx, srv.ID)
+		st := s.GetNodeStatusForServer(ctx, srv)
 		var ver *int
 		if srv.ProtocolSettings != nil {
 			ver = srv.ProtocolSettings.Version
@@ -810,6 +1012,7 @@ func (s *ServerService) invalidateNodeCache(ctx context.Context, serverID int64)
 	_ = s.store.Del(ctx,
 		KeyServerLastCheckAt(serverID),
 		KeyServerLastPushAt(serverID),
+		KeyServerLastStatusAt(serverID),
 		KeyServerOnlineUser(serverID),
 		KeyServerLoad(serverID),
 		KeyServerMetrics(serverID),

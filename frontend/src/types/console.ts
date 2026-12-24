@@ -441,7 +441,10 @@ export interface ConsoleNodeDTO {
   traffic_limit: number;
   online_users: number;
   status: 0 | 1 | 2;
+  available_status?: 0 | 1 | 2;
+  is_online?: boolean;
   last_check_at: number | null;
+  last_push_at?: number | null;
   load_status?: NodeLoadStatus | null;
   protocol_settings: NodeProtocolSettings;
   cert_config?: CertConfig | null;

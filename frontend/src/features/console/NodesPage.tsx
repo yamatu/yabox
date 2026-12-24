@@ -44,6 +44,8 @@ import {
   Switch,
   copyToClipboard,
   formatBytes,
+  formatDateTime,
+  formatRelativeTime,
   getProtocolColor,
   type DataTableColumn,
 } from '@/components/ui';
@@ -53,8 +55,21 @@ import { NodeEditorDrawer } from './NodeEditorDrawer';
 import { ConsolePageHeader, downloadTextFile, moveArrayItem, showErrorToast } from './shared';
 import { useInfraT } from './consoleI18nInfra';
 
+function formatHeartbeatHint(unixSec: number | null | undefined, locale: string): string {
+  if (!unixSec) return '';
+  const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+  const isZh = locale.startsWith('zh');
+  if (diffSec < 10) {
+    return isZh ? '刚刚' : 'just now';
+  }
+  if (diffSec < 60) {
+    return isZh ? `${diffSec}秒前` : `${diffSec}s ago`;
+  }
+  return formatRelativeTime(unixSec, locale);
+}
+
 export function NodesPage() {
-  const { t } = useInfraT();
+  const { t, locale } = useInfraT();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const machineFilterParam = searchParams.get('machine_id') ?? '';
@@ -84,6 +99,7 @@ export function NodesPage() {
   const nodesQuery = useQuery({
     queryKey: ['console', 'nodes'],
     queryFn: () => getConsoleNodes(),
+    refetchInterval: 15_000,
   });
   const groupsQuery = useQuery({ queryKey: ['console', 'groups'], queryFn: getGroups });
   const routesQuery = useQuery({ queryKey: ['console', 'routes'], queryFn: getRoutes });
@@ -292,27 +308,31 @@ export function NodesPage() {
       headerClassName: 'px-3',
       className: 'px-3',
       render: (r) => {
-        const statusDot =
-          r.status === 2
-            ? 'bg-emerald-500'
-            : r.status === 1
-              ? 'bg-amber-500'
-              : 'bg-slate-400';
-        const statusText =
-          r.status === 2
-            ? t('nodes.status.online')
-            : r.status === 1
-              ? t('nodes.status.abnormal')
-              : t('nodes.status.offline');
-        const statusTextClass =
-          r.status === 2
-            ? 'text-emerald-600 dark:text-emerald-400'
-            : r.status === 1
-              ? 'text-amber-600 dark:text-amber-400'
-              : 'text-[var(--ink-muted)]';
+        const effectiveStatus = r.available_status ?? r.status;
+        const isAbnormal = effectiveStatus === 2;
+        const isOnline = !isAbnormal && (r.is_online === true || effectiveStatus === 1);
+        const statusDot = isOnline
+          ? 'bg-emerald-500'
+          : isAbnormal
+            ? 'bg-amber-500'
+            : 'bg-slate-400';
+        const statusText = isOnline
+          ? t('nodes.status.online')
+          : isAbnormal
+            ? t('nodes.status.abnormal')
+            : t('nodes.status.offline');
+        const statusTextClass = isOnline
+          ? 'text-emerald-600 dark:text-emerald-400'
+          : isAbnormal
+            ? 'text-amber-600 dark:text-amber-400'
+            : 'text-[var(--ink-muted)]';
+        const heartbeatHint =
+          (isOnline || isAbnormal) && r.last_check_at
+            ? formatHeartbeatHint(r.last_check_at, locale)
+            : '';
 
         return (
-          <div className="min-w-[160px] max-w-[230px] space-y-1">
+          <div className="min-w-[160px] max-w-[260px] space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span
                 className="inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-white"
@@ -323,10 +343,21 @@ export function NodesPage() {
               <span className="truncate font-medium text-[var(--ink-primary)]" title={r.name}>
                 {r.name}
               </span>
-              <span className={`inline-flex shrink-0 items-center gap-1 text-[11px] font-medium ${statusTextClass}`}>
+              <span
+                className={`inline-flex shrink-0 items-center gap-1 text-[11px] font-medium ${statusTextClass}`}
+                title={r.last_check_at ? formatDateTime(r.last_check_at, locale) : undefined}
+              >
                 <span className={`h-1.5 w-1.5 rounded-full ${statusDot}`} />
                 {statusText}
+                {heartbeatHint ? (
+                  <span className="font-normal opacity-75 tabular-nums">· {heartbeatHint}</span>
+                ) : null}
               </span>
+              {!r.enabled ? (
+                <Badge variant="neutral" size="sm">
+                  {t('common.disabled')}
+                </Badge>
+              ) : null}
               {r.parent_id ? (
                 <Badge variant="neutral" size="sm">
                   {t('nodes.childOf', { id: r.parent_id })}
@@ -373,7 +404,7 @@ export function NodesPage() {
             {String(r.server_port) !== String(r.port) ? (
               <span>{t('nodes.listenPort', { port: r.server_port })}</span>
             ) : null}
-            {r.load_status ? (
+            {r.load_status && typeof r.load_status.cpu === 'number' && Number.isFinite(r.load_status.cpu) ? (
               <span>
                 {t('nodes.loadBrief', {
                   cpu: Math.round(r.load_status.cpu),

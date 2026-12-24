@@ -155,6 +155,7 @@ export function HostsPage() {
     queryKey: ['console', 'host-nodes', detailHost?.id],
     queryFn: () => getHostNodes(detailHost!.id),
     enabled: Boolean(detailHost),
+    refetchInterval: 15_000,
   });
 
   useEffect(() => {
@@ -920,12 +921,21 @@ export function HostsPage() {
                   </div>
                 ) : (
                   <div className="divide-y divide-[var(--border-default)]">
-                    {(hostNodesQuery.data ?? []).map((n) => (
+                    {(hostNodesQuery.data ?? []).map((n) => {
+                      const effectiveStatus = n.available_status ?? n.status;
+                      const nodeDot =
+                        effectiveStatus === 2
+                          ? 'bg-amber-500'
+                          : n.is_online === true || effectiveStatus === 1
+                            ? 'bg-emerald-500'
+                            : 'bg-slate-400';
+                      return (
                       <div
                         key={n.id}
                         className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
                       >
                         <div className="flex flex-wrap items-center gap-2">
+                          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${nodeDot}`} />
                           <span
                             className="rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-white"
                             style={{ backgroundColor: getProtocolColor(n.type) }}
@@ -956,7 +966,8 @@ export function HostsPage() {
                           </Button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>

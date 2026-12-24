@@ -96,6 +96,7 @@ func newFullTestEnv(t *testing.T, customCfg func(*config.Config)) *testEnv {
 	syncSvc := nodesvc.NewNodeSyncService(db, store, serverSvc, machineSvc, deviceSvc, nil)
 	serverSvc.SetNotifier(syncSvc)
 	machineSvc.SetNotifier(syncSvc)
+	machineSvc.SetServerService(serverSvc)
 	services.SetNodeSync(syncSvc)
 
 	workers := scheduler.NewWorkerPool(db, store, services, scheduler.DefaultWorkerPoolConfig())
