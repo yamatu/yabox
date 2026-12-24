@@ -181,7 +181,7 @@ export function KnowledgePage() {
         {detailQuery.isLoading ? (
           <PageLoader label={t('common.loading')} />
         ) : detailQuery.data ? (
-          <div className="mx-auto max-w-3xl py-1">
+          <div className="mx-auto min-w-0 max-w-3xl break-words py-1">
             <MarkdownView content={detailQuery.data.body} />
           </div>
         ) : null}

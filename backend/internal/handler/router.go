@@ -59,6 +59,9 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	if favicon == nil {
 		favicon = stealth.NewFaviconHandler(cfg)
 	}
+	if deps.Services != nil && deps.Services.Setting != nil {
+		_ = favicon.LoadFromSettings(context.Background(), deps.Services.Setting)
+	}
 
 	var settingLookup middleware.SettingLookup
 	var protoSettingReader protocol.SettingReader
@@ -92,6 +95,9 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		if loaded, err := stealth.NewSPAHandler(cfg, responder, titleFn); err == nil {
 			spa = loaded
 		}
+	}
+	if spa != nil {
+		spa.SetFaviconHandler(favicon)
 	}
 
 	r := gin.New()
@@ -151,6 +157,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 
 		// Public endpoints: {api}/pub/*
 		pubHandler := NewPublicHandler(cfg, deps.Services)
+		pubHandler.SetFaviconHandler(favicon)
 		pubHandler.RegisterRoutes(apiGroup.Group("/pub"))
 
 		// Session & auth endpoints: {api}/session/*
@@ -169,10 +176,12 @@ func NewRouter(deps Dependencies) *gin.Engine {
 			consoleSeg = "/" + consoleSeg
 		}
 		consoleGroup := apiGroup.Group(consoleSeg, authMW.AdminAuth(), middleware.AdminAudit(deps.DB))
-		NewConsoleSystemHandler(
+		consoleSys := NewConsoleSystemHandler(
 			cfg, deps.DB, deps.Services, deps.ServerSvc, deps.SyncSvc,
 			tplStore, deps.Workers, deps.Scheduler, deps.Inspector, deps.Importer,
-		).RegisterRoutes(consoleGroup)
+		)
+		consoleSys.SetFaviconHandler(favicon)
+		consoleSys.RegisterRoutes(consoleGroup)
 		NewConsoleUsersHandler(cfg, deps.DB, deps.Services).RegisterRoutes(consoleGroup)
 		NewConsoleCommerceHandler(deps.DB, deps.Services).RegisterRoutes(consoleGroup)
 		if deps.ServerSvc != nil && deps.MachineSvc != nil {

@@ -2,12 +2,15 @@ package stealth_test
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -230,4 +233,175 @@ func TestSPATokenReplacementTitleGuardAndRouteIsolation(t *testing.T) {
 	if wDeny.Code != http.StatusNotFound {
 		t.Fatalf("non-allowlisted console IP got %d, want 404", wDeny.Code)
 	}
+}
+
+type mapFaviconSettings map[string]string
+
+func (m mapFaviconSettings) GetString(_ context.Context, key, def string) string {
+	if v, ok := m[key]; ok {
+		return v
+	}
+	return def
+}
+
+func makeMinimalPNG() []byte {
+	// Valid 1x1 transparent PNG
+	b, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+	return b
+}
+
+func TestFaviconLiveHotReloadValidationConcurrencyAndSPA(t *testing.T) {
+	cfg := config.Default()
+	cfg.Stealth.FaviconSeed = "initial-seed-001"
+	fav := stealth.NewFaviconHandler(cfg)
+
+	initState := fav.State()
+	initSVG := fav.SVGBytes()
+	initICO := fav.ICOBytes()
+	if initState.Mode != stealth.FaviconModeGenerated || !initState.SeedSet || initState.Version == "" || initState.ETag == "" {
+		t.Fatalf("unexpected initial state: %+v", initState)
+	}
+	if initState.FaviconURL != "/favicon.svg?v="+initState.Version || initState.ICOURL != "/favicon.ico?v="+initState.Version {
+		t.Fatalf("unexpected initial URLs: %+v", initState)
+	}
+
+	// 1. Live RegenerateSeed changes SVG, ICO, Version, ETag, and IconHash immediately
+	regenState := fav.RegenerateSeed("")
+	if regenState.Mode != stealth.FaviconModeGenerated || regenState.Version == initState.Version || regenState.ETag == initState.ETag {
+		t.Fatalf("RegenerateSeed did not change version/etag: init=%+v regen=%+v", initState, regenState)
+	}
+	if bytes.Equal(fav.SVGBytes(), initSVG) || bytes.Equal(fav.ICOBytes(), initICO) {
+		t.Fatal("RegenerateSeed did not update SVG/ICO bytes")
+	}
+
+	// 2. Malicious and invalid custom uploads MUST be rejected without mutating live state
+	badPayloads := []struct {
+		name string
+		data []byte
+		mime string
+	}{
+		{"empty", nil, "image/png"},
+		{"oversized", bytes.Repeat([]byte("A"), stealth.MaxCustomFaviconBytes+1), "image/png"},
+		{"svg-script", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), "image/svg+xml"},
+		{"svg-onload", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><circle r="5"/></svg>`), "image/svg+xml"},
+		{"svg-javascript-href", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"><rect width="10" height="10"/></a></svg>`), "image/svg+xml"},
+		{"svg-foreignObject", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><body>x</body></foreignObject></svg>`), "image/svg+xml"},
+		{"fake-png", []byte("not-a-real-png-file"), "image/png"},
+		{"html-doc", []byte("<html><body>nope</body></html>"), "text/html"},
+	}
+	for _, tc := range badPayloads {
+		if err := fav.SetCustom(tc.data, tc.mime); err == nil {
+			t.Errorf("SetCustom(%s) unexpectedly succeeded", tc.name)
+		}
+	}
+	if fav.State().Version != regenState.Version {
+		t.Fatal("failed SetCustom mutated live favicon state")
+	}
+
+	// 3. Valid custom PNG upload serves with image/png on BOTH /favicon.svg and /favicon.ico
+	pngData := makeMinimalPNG()
+	if err := fav.SetCustom(pngData, "image/png"); err != nil {
+		t.Fatalf("SetCustom(png) failed: %v", err)
+	}
+	customState := fav.State()
+	if customState.Mode != stealth.FaviconModeCustom || customState.ContentType != "image/png" {
+		t.Fatalf("unexpected custom PNG state: %+v", customState)
+	}
+
+	r := gin.New()
+	r.GET("/favicon.svg", fav.ServeSVG)
+	r.GET("/favicon.ico", fav.ServeICO)
+
+	wSVG := httptest.NewRecorder()
+	r.ServeHTTP(wSVG, httptest.NewRequest(http.MethodGet, customState.FaviconURL, nil))
+	if wSVG.Code != http.StatusOK || wSVG.Header().Get("Content-Type") != "image/png" || !bytes.Equal(wSVG.Body.Bytes(), pngData) {
+		t.Fatalf("GET /favicon.svg custom PNG failed: code=%d ct=%q len=%d", wSVG.Code, wSVG.Header().Get("Content-Type"), wSVG.Body.Len())
+	}
+	if cc := wSVG.Header().Get("Cache-Control"); cc != "public, max-age=300, must-revalidate" {
+		t.Fatalf("unexpected Cache-Control: %q", cc)
+	}
+
+	wICO := httptest.NewRecorder()
+	r.ServeHTTP(wICO, httptest.NewRequest(http.MethodGet, customState.ICOURL, nil))
+	if wICO.Code != http.StatusOK || wICO.Header().Get("Content-Type") != "image/png" || !bytes.Equal(wICO.Body.Bytes(), pngData) {
+		t.Fatalf("GET /favicon.ico custom PNG failed: code=%d ct=%q len=%d", wICO.Code, wICO.Header().Get("Content-Type"), wICO.Body.Len())
+	}
+
+	// Mismatched ?v= query triggers no-cache; matching ETag returns 304 Not Modified
+	wStaleV := httptest.NewRecorder()
+	r.ServeHTTP(wStaleV, httptest.NewRequest(http.MethodGet, "/favicon.svg?v=stale-old-ver", nil))
+	if wStaleV.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("expected Cache-Control: no-cache on stale ?v=, got %q", wStaleV.Header().Get("Cache-Control"))
+	}
+
+	req304 := httptest.NewRequest(http.MethodGet, "/favicon.svg", nil)
+	req304.Header.Set("If-None-Match", customState.ETag)
+	w304 := httptest.NewRecorder()
+	r.ServeHTTP(w304, req304)
+	if w304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified, got %d", w304.Code)
+	}
+
+	// 4. SPAHandler dynamically reflects live favicon URL and MIME type in RenderIndexHTML
+	responder := stealth.NewResponder(cfg)
+	distFS := fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte(`<!doctype html><html><head><title>Portal</title></head><body></body></html>`)},
+	}
+	spa, err := stealth.NewSPAHandlerFromFS(cfg, responder, nil, distFS, nil)
+	if err != nil {
+		t.Fatalf("NewSPAHandlerFromFS: %v", err)
+	}
+	spa.SetFaviconHandler(fav)
+	htmlCustom := string(spa.RenderIndexHTML())
+	if !strings.Contains(htmlCustom, `type="image/png"`) || !strings.Contains(htmlCustom, customState.FaviconURL) {
+		t.Fatalf("expected live custom PNG favicon link in RenderIndexHTML, got: %s", htmlCustom)
+	}
+
+	// 5. LoadFromSettings restores persisted custom PNG & generated seed into a fresh handler
+	freshCustom := stealth.NewFaviconHandler(cfg)
+	if err := freshCustom.LoadFromSettings(context.Background(), mapFaviconSettings{
+		stealth.SettingKeyFaviconMode: stealth.FaviconModeCustom,
+		stealth.SettingKeyFaviconData: base64.StdEncoding.EncodeToString(pngData),
+		stealth.SettingKeyFaviconMIME: "image/png",
+	}); err != nil {
+		t.Fatalf("LoadFromSettings(custom): %v", err)
+	}
+	if !bytes.Equal(freshCustom.SVGBytes(), pngData) || freshCustom.State().Version != customState.Version {
+		t.Fatalf("reloaded custom favicon mismatch: got %+v want %+v", freshCustom.State(), customState)
+	}
+
+	// 6. ResetToGenerated restores deterministic seed cleanly
+	resetState := fav.ResetToGenerated("deterministic-reset-seed")
+	if resetState.Mode != stealth.FaviconModeGenerated || !strings.HasPrefix(string(fav.SVGBytes()), "<svg ") {
+		t.Fatalf("ResetToGenerated failed: %+v", resetState)
+	}
+	htmlGen := string(spa.RenderIndexHTML())
+	if !strings.Contains(htmlGen, `type="image/svg+xml"`) || !strings.Contains(htmlGen, resetState.FaviconURL) {
+		t.Fatalf("expected live generated SVG favicon link in RenderIndexHTML, got: %s", htmlGen)
+	}
+
+	// 7. Concurrent reads & writes must remain data-race free
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = fav.State()
+				_ = fav.SVGBytes()
+				_ = fav.ICOBytes()
+			}
+		}()
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				if (idx+j)%2 == 0 {
+					fav.RegenerateSeed("")
+				} else {
+					_ = fav.SetCustom(pngData, "image/png")
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }

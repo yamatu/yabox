@@ -23,6 +23,7 @@ import type {
   AdminAuditLogDTO,
   AgentConfigResponse,
   AppearanceConfigDTO,
+  AppearanceFaviconResponseDTO,
   ConsoleBulletinDTO,
   ConsoleBulletinSavePayload,
   ConsoleCaseDetailDTO,
@@ -365,9 +366,18 @@ export function saveAppearance(
 }
 
 export function uploadAppearanceFavicon(
-  payload: FormData | { mode: 'generated' | 'custom'; seed?: string },
-): Promise<{ favicon_url: string }> {
-  return apiPost<{ favicon_url: string }>(cPath('/appearance/favicon'), payload);
+  payload:
+    | FormData
+    | {
+        action?: 'regenerate' | 'reset';
+        mode?: 'generated' | 'custom';
+        seed?: string;
+        regenerate?: boolean;
+        data?: string;
+        mime?: string;
+      },
+): Promise<AppearanceFaviconResponseDTO> {
+  return apiPost<AppearanceFaviconResponseDTO>(cPath('/appearance/favicon'), payload);
 }
 
 // ============================================================================

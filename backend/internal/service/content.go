@@ -14,7 +14,7 @@ import (
 	"yabox/internal/model"
 )
 
-var accessBlockRegex = regexp.MustCompile(`(?s)<!--\s*access\s+start\s*-->(.*?)<!--\s*access\s+end\s*-->`)
+var accessBlockRegex = regexp.MustCompile(`(?is)<!--\s*access\s+start\s*-->(.*?)<!--\s*access\s+end\s*-->`)
 
 // SaveNoticeInput carries admin notice create/update payload.
 type SaveNoticeInput struct {
@@ -279,13 +279,19 @@ func (s *ContentService) RenderKnowledgeBody(ctx context.Context, body string, u
 		return ""
 	})
 
-	siteName := s.settings.EffectiveBrandName(ctx)
+	siteName := ""
 	subToken := ""
 	subURL := ""
+	if s.settings != nil {
+		siteName = s.settings.EffectiveBrandName(ctx)
+	}
 	if user != nil {
 		subToken = user.Token
-		subURL = s.settings.SubscribeURL(ctx, user.Token)
+		if s.settings != nil {
+			subURL = s.settings.SubscribeURL(ctx, user.Token)
+		}
 	}
+	encodedSubURL := url.QueryEscape(subURL)
 	safeB64 := base64.URLEncoding.EncodeToString([]byte(subURL))
 
 	replacer := strings.NewReplacer(
@@ -293,8 +299,10 @@ func (s *ContentService) RenderKnowledgeBody(ctx context.Context, body string, u
 		"{{site_name}}", siteName,
 		"{{subscribeUrl}}", subURL,
 		"{{subscribe_url}}", subURL,
-		"{{urlEncodeSubscribeUrl}}", url.QueryEscape(subURL),
+		"{{urlEncodeSubscribeUrl}}", encodedSubURL,
+		"{{url_encode_subscribe_url}}", encodedSubURL,
 		"{{safeBase64SubscribeUrl}}", safeB64,
+		"{{safe_base64_subscribe_url}}", safeB64,
 		"{{subscribeToken}}", subToken,
 		"{{subscribe_token}}", subToken,
 	)

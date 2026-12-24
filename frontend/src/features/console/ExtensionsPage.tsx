@@ -52,6 +52,42 @@ import {
 
 const ACCENT_SWATCHES = ['#4f46e5', '#0ea5e9', '#10b981', '#8b5cf6', '#f59e0b', '#e11d48', '#1e293b'];
 
+function extractFaviconVersion(url: string | undefined): string {
+  if (!url) return '';
+  const queryIdx = url.indexOf('?');
+  if (queryIdx < 0) return '';
+  return new URLSearchParams(url.slice(queryIdx + 1)).get('v') ?? '';
+}
+
+function resolveFaviconSrc(rawUrl: string | undefined, version: string): string {
+  const base = (rawUrl || '/favicon.svg').trim() || '/favicon.svg';
+  const [path, query = ''] = base.split('?');
+  const params = new URLSearchParams(query);
+  if (version) {
+    params.set('v', version);
+  }
+  const qs = params.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+function applyDocumentFavicon(href: string, contentType?: string): void {
+  if (typeof document === 'undefined' || !href) return;
+  const head = document.head;
+  if (!head) return;
+
+  const existing = head.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"]');
+  existing.forEach((node) => node.remove());
+
+  const link = document.createElement('link');
+  link.rel = 'icon';
+  const mime = contentType?.split(';')[0]?.trim();
+  if (mime) {
+    link.type = mime;
+  }
+  link.href = href;
+  head.appendChild(link);
+}
+
 export interface ExtensionsPageProps {
   defaultTab?: 'extensions' | 'appearance';
 }
@@ -82,6 +118,7 @@ export function ExtensionsPage({ defaultTab = 'extensions' }: ExtensionsPageProp
   const [bgUrl, setBgUrl] = useState('');
   const [customCss, setCustomCss] = useState('');
   const [faviconMode, setFaviconMode] = useState<'generated' | 'custom'>('generated');
+  const [faviconVersion, setFaviconVersion] = useState('');
   const [faviconUrl, setFaviconUrl] = useState('/favicon.svg');
 
   const extTypesQuery = useQuery({
@@ -130,7 +167,11 @@ export function ExtensionsPage({ defaultTab = 'extensions' }: ExtensionsPageProp
     setBgUrl(a.background_url ?? '');
     setCustomCss(a.custom_css ?? '');
     setFaviconMode(a.favicon_mode ?? 'generated');
-    setFaviconUrl(a.favicon_url ?? '/favicon.svg');
+    const nextVersion = a.favicon_version || extractFaviconVersion(a.favicon_url);
+    const nextUrl = resolveFaviconSrc(a.favicon_url, nextVersion);
+    setFaviconVersion(nextVersion);
+    setFaviconUrl(nextUrl);
+    applyDocumentFavicon(nextUrl, a.favicon_content_type);
   }, [appearanceQuery.data]);
 
   const extActionMut = useMutation({
@@ -184,11 +225,26 @@ export function ExtensionsPage({ defaultTab = 'extensions' }: ExtensionsPageProp
 
   const regenFaviconMut = useMutation({
     mutationFn: () =>
-      uploadAppearanceFavicon({ mode: 'generated', seed: generateRandomHex(16) }),
+      uploadAppearanceFavicon({
+        action: 'regenerate',
+        mode: 'generated',
+        seed: generateRandomHex(16),
+        regenerate: true,
+      }),
     onSuccess: (res) => {
-      setFaviconMode('generated');
-      setFaviconUrl(`${res.favicon_url}?t=${Date.now()}`);
+      const nextMode = res.mode ?? res.favicon_mode ?? 'generated';
+      const nextVersion =
+        res.version ||
+        res.favicon_version ||
+        extractFaviconVersion(res.favicon_url) ||
+        String(Date.now());
+      const nextUrl = resolveFaviconSrc(res.favicon_url, nextVersion);
+      setFaviconMode(nextMode);
+      setFaviconVersion(nextVersion);
+      setFaviconUrl(nextUrl);
+      applyDocumentFavicon(nextUrl, res.content_type);
       toast.success(t('appearance.toast.faviconRegen'));
+      void queryClient.invalidateQueries({ queryKey: ['console', 'appearance'] });
     },
     onError: (e) => showErrorToast(e, t('common.operationFailed')),
   });
@@ -200,9 +256,19 @@ export function ExtensionsPage({ defaultTab = 'extensions' }: ExtensionsPageProp
       return uploadAppearanceFavicon(fd);
     },
     onSuccess: (res) => {
-      setFaviconMode('custom');
-      setFaviconUrl(`${res.favicon_url}?t=${Date.now()}`);
+      const nextMode = res.mode ?? res.favicon_mode ?? 'custom';
+      const nextVersion =
+        res.version ||
+        res.favicon_version ||
+        extractFaviconVersion(res.favicon_url) ||
+        String(Date.now());
+      const nextUrl = resolveFaviconSrc(res.favicon_url, nextVersion);
+      setFaviconMode(nextMode);
+      setFaviconVersion(nextVersion);
+      setFaviconUrl(nextUrl);
+      applyDocumentFavicon(nextUrl, res.content_type);
       toast.success(t('appearance.toast.faviconUploaded'));
+      void queryClient.invalidateQueries({ queryKey: ['console', 'appearance'] });
     },
     onError: (e) => showErrorToast(e, t('appearance.toast.faviconFail')),
   });
@@ -538,11 +604,12 @@ export function ExtensionsPage({ defaultTab = 'extensions' }: ExtensionsPageProp
               <CardContent className="space-y-4">
                 <div className="flex items-center gap-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-subtle)]/35 p-4">
                   <img
+                    key={faviconVersion || faviconUrl}
                     src={faviconUrl}
                     alt={t('appearance.faviconAlt')}
-                    className="h-12 w-12 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] object-contain p-1.5"
+                    className="h-12 w-12 shrink-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] object-contain p-1.5"
                   />
-                  <div className="text-xs">
+                  <div className="min-w-0 text-xs">
                     <div className="flex items-center gap-1.5 font-semibold">
                       <span>{t('appearance.faviconMode')}</span>
                       <Badge variant="primary" size="sm">
@@ -552,7 +619,9 @@ export function ExtensionsPage({ defaultTab = 'extensions' }: ExtensionsPageProp
                       </Badge>
                     </div>
                     <div className="mt-1 text-[var(--ink-muted)]">
-                      {t('appearance.faviconHint')}
+                      {faviconMode === 'custom'
+                        ? t('appearance.faviconHintCustom')
+                        : t('appearance.faviconHint')}
                     </div>
                   </div>
                 </div>
@@ -562,20 +631,37 @@ export function ExtensionsPage({ defaultTab = 'extensions' }: ExtensionsPageProp
                     size="sm"
                     variant="outline"
                     loading={regenFaviconMut.isPending}
+                    disabled={uploadFaviconMut.isPending}
                     onClick={() => regenFaviconMut.mutate()}
                     leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
                   >
                     {t('appearance.faviconRegen')}
                   </Button>
-                  <label className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-subtle)]">
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>{t('appearance.faviconUpload')}</span>
+                  <label
+                    className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors ${
+                      uploadFaviconMut.isPending
+                        ? 'cursor-not-allowed opacity-60'
+                        : 'cursor-pointer hover:bg-[var(--surface-subtle)]'
+                    }`}
+                  >
+                    {uploadFaviconMut.isPending ? (
+                      <Spinner size="sm" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {uploadFaviconMut.isPending
+                        ? t('appearance.faviconUploading')
+                        : t('appearance.faviconUpload')}
+                    </span>
                     <input
                       type="file"
+                      disabled={uploadFaviconMut.isPending}
                       accept=".svg,.png,.ico,image/svg+xml,image/png,image/x-icon"
                       className="hidden"
                       onChange={(e) => {
-                        const file = e.target.files?.[0];
+                        const file = e.currentTarget.files?.[0];
+                        e.currentTarget.value = '';
                         if (file) uploadFaviconMut.mutate(file);
                       }}
                     />

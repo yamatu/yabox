@@ -1,8 +1,12 @@
 package handler
 
 import (
-	"fmt"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,6 +26,7 @@ import (
 	"yabox/internal/protocol"
 	"yabox/internal/scheduler"
 	"yabox/internal/service"
+	"yabox/internal/stealth"
 	"yabox/pkg/resp"
 )
 
@@ -39,6 +44,7 @@ type ConsoleSystemHandler struct {
 	sched         *scheduler.Scheduler
 	inspector     *migrate.Inspector
 	importer      *migrate.Importer
+	favicon       *stealth.FaviconHandler
 	startedAt     time.Time
 	bridgeMu      sync.Mutex
 }
@@ -79,8 +85,17 @@ func NewConsoleSystemHandler(
 		sched:         sched,
 		inspector:     inspector,
 		importer:      importer,
+		favicon:       stealth.NewFaviconHandler(cfg),
 		startedAt:     time.Now(),
 	}
+}
+
+// SetFaviconHandler attaches the shared live FaviconHandler so appearance updates hot-reload immediately.
+func (h *ConsoleSystemHandler) SetFaviconHandler(f *stealth.FaviconHandler) {
+	if h == nil || f == nil {
+		return
+	}
+	h.favicon = f
 }
 
 // RegisterRoutes mounts system, settings, templates, gateways, extensions, appearance, ops, and migration routes.
@@ -953,6 +968,28 @@ func formatExtensionDTO(p service.PluginDTO) gin.H {
 
 // --- Appearance ---
 
+func (h *ConsoleSystemHandler) liveFavicon() *stealth.FaviconHandler {
+	if h.favicon == nil {
+		h.favicon = stealth.NewFaviconHandler(h.cfg)
+	}
+	return h.favicon
+}
+
+func formatFaviconStateResponse(st stealth.FaviconState) gin.H {
+	return gin.H{
+		"mode":            st.Mode,
+		"favicon_mode":    st.Mode,
+		"seed_set":        st.SeedSet,
+		"version":         st.Version,
+		"favicon_version": st.Version,
+		"etag":            st.ETag,
+		"content_type":    st.ContentType,
+		"icon_hash":       st.IconHash,
+		"favicon_url":     st.FaviconURL,
+		"ico_url":         st.ICOURL,
+	}
+}
+
 func (h *ConsoleSystemHandler) buildAppearanceDTO(c *gin.Context) gin.H {
 	ctx := c.Request.Context()
 	st := h.services.Setting
@@ -960,24 +997,27 @@ func (h *ConsoleSystemHandler) buildAppearanceDTO(c *gin.Context) gin.H {
 	if mode != "light" && mode != "dark" && mode != "system" {
 		mode = "system"
 	}
-	favMode := strings.ToLower(strings.TrimSpace(st.GetString(ctx, "stealth_favicon_mode", "generated")))
-	if favMode != "custom" {
-		favMode = "generated"
-	}
+	favState := h.liveFavicon().State()
 	return gin.H{
-		"brand_title":    st.EffectiveBrandName(ctx),
-		"brand_tagline":  st.GetString(ctx, "app_description", ""),
-		"logo_url":       emptyStrNil(st.GetString(ctx, "logo", "")),
-		"primary_color":  emptyStrNil(st.GetString(ctx, "frontend_primary_color", "#2563eb")),
-		"default_theme":  mode,
-		"background_url": emptyStrNil(st.GetString(ctx, "frontend_background_url", "")),
-		"custom_css":     emptyStrNil(st.GetString(ctx, "frontend_custom_css", "")),
-		"favicon_mode":   favMode,
-		"favicon_url":    "/favicon.svg",
+		"brand_title":          st.EffectiveBrandName(ctx),
+		"brand_tagline":        st.GetString(ctx, "app_description", ""),
+		"logo_url":             emptyStrNil(st.GetString(ctx, "logo", "")),
+		"primary_color":        emptyStrNil(st.GetString(ctx, "frontend_primary_color", "#2563eb")),
+		"default_theme":        mode,
+		"background_url":       emptyStrNil(st.GetString(ctx, "frontend_background_url", "")),
+		"custom_css":           emptyStrNil(st.GetString(ctx, "frontend_custom_css", "")),
+		"favicon_mode":         favState.Mode,
+		"favicon_version":      favState.Version,
+		"favicon_etag":         favState.ETag,
+		"favicon_content_type": favState.ContentType,
+		"favicon_hash":         favState.IconHash,
+		"favicon_url":          favState.FaviconURL,
+		"favicon_ico_url":      favState.ICOURL,
 	}
 }
 
 func (h *ConsoleSystemHandler) GetAppearance(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	resp.OK(c, h.buildAppearanceDTO(c))
 }
 
@@ -996,6 +1036,7 @@ func (h *ConsoleSystemHandler) SaveAppearance(c *gin.Context) {
 		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid appearance payload")
 		return
 	}
+	ctx := c.Request.Context()
 	updates := map[string]any{}
 	if body.BrandTitle != nil {
 		updates["app_name"] = strings.TrimSpace(*body.BrandTitle)
@@ -1019,39 +1060,217 @@ func (h *ConsoleSystemHandler) SaveAppearance(c *gin.Context) {
 	if body.CustomCSS != nil {
 		updates["frontend_custom_css"] = *body.CustomCSS
 	}
+	resetToGenerated := false
 	if body.FaviconMode != nil {
-		updates["stealth_favicon_mode"] = *body.FaviconMode
+		reqMode := strings.ToLower(strings.TrimSpace(*body.FaviconMode))
+		switch reqMode {
+		case stealth.FaviconModeGenerated, "seeded":
+			updates[stealth.SettingKeyFaviconMode] = stealth.FaviconModeGenerated
+			if h.liveFavicon().State().Mode == stealth.FaviconModeCustom {
+				resetToGenerated = true
+			}
+		case stealth.FaviconModeCustom:
+			if h.liveFavicon().State().Mode == stealth.FaviconModeCustom {
+				updates[stealth.SettingKeyFaviconMode] = stealth.FaviconModeCustom
+			}
+		}
 	}
-	if err := h.services.Setting.SaveBatch(c.Request.Context(), updates); err != nil {
+	if err := h.services.Setting.SaveBatch(ctx, updates); err != nil {
 		writeErr(c, err)
 		return
 	}
+	if resetToGenerated {
+		savedSeed := strings.TrimSpace(h.services.Setting.GetString(ctx, stealth.SettingKeyFaviconSeed, ""))
+		h.liveFavicon().ResetToGenerated(savedSeed)
+	}
+	c.Header("Cache-Control", "no-store")
 	resp.OK(c, h.buildAppearanceDTO(c))
 }
 
 func (h *ConsoleSystemHandler) UpdateFavicon(c *gin.Context) {
 	ctx := c.Request.Context()
+	fav := h.liveFavicon()
 	ct := strings.ToLower(c.GetHeader("Content-Type"))
+
+	// 1. Multipart file upload (.svg, .png, .ico <= 512KB)
 	if strings.Contains(ct, "multipart/form-data") {
-		_ = h.services.Setting.Set(ctx, "stealth_favicon_mode", "custom")
-		resp.OK(c, gin.H{"favicon_url": fmt.Sprintf("/favicon.ico?v=%d", time.Now().Unix())})
+		fh, err := c.FormFile("favicon")
+		if err != nil {
+			fh, err = c.FormFile("file")
+		}
+		if err != nil {
+			resp.BadRequest(c, resp.CodeInvalidInput, "Favicon file is required (field 'favicon')")
+			return
+		}
+		if fh.Size > stealth.MaxCustomFaviconBytes {
+			resp.BadRequest(c, resp.CodeInvalidInput, "Favicon file exceeds 512KB limit")
+			return
+		}
+		f, err := fh.Open()
+		if err != nil {
+			resp.BadRequest(c, resp.CodeInvalidInput, "Unable to read uploaded favicon file")
+			return
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, stealth.MaxCustomFaviconBytes+1))
+		_ = f.Close()
+		if readErr != nil {
+			resp.BadRequest(c, resp.CodeInvalidInput, "Failed to read uploaded favicon file")
+			return
+		}
+		if len(data) > stealth.MaxCustomFaviconBytes {
+			resp.BadRequest(c, resp.CodeInvalidInput, "Favicon file exceeds 512KB limit")
+			return
+		}
+
+		mimeHint := strings.TrimSpace(fh.Header.Get("Content-Type"))
+		if mimeHint == "" || strings.EqualFold(mimeHint, "application/octet-stream") {
+			if extMIME := stealth.MimeFromExtension(filepath.Ext(fh.Filename)); extMIME != "" {
+				mimeHint = extMIME
+			}
+		}
+
+		normalizedMIME, valErr := stealth.ValidateCustomFavicon(data, mimeHint)
+		if valErr != nil {
+			resp.BadRequest(c, resp.CodeInvalidInput, valErr.Error())
+			return
+		}
+
+		if err := h.services.Setting.SaveBatch(ctx, map[string]any{
+			stealth.SettingKeyFaviconMode: stealth.FaviconModeCustom,
+			stealth.SettingKeyFaviconData: base64.StdEncoding.EncodeToString(data),
+			stealth.SettingKeyFaviconMIME: normalizedMIME,
+		}); err != nil {
+			writeErr(c, err)
+			return
+		}
+		if err := fav.SetCustom(data, normalizedMIME); err != nil {
+			resp.BadRequest(c, resp.CodeInvalidInput, err.Error())
+			return
+		}
+
+		c.Header("Cache-Control", "no-store")
+		resp.OK(c, formatFaviconStateResponse(fav.State()))
 		return
 	}
+
+	// 2. JSON payload: regenerate seed, reset to generated, or base64 custom upload
 	var body struct {
-		Mode string `json:"mode"`
-		Seed string `json:"seed"`
+		Action      string `json:"action"`
+		Mode        string `json:"mode"`
+		Seed        string `json:"seed"`
+		Regenerate  bool   `json:"regenerate"`
+		Data        string `json:"data"`
+		MIME        string `json:"mime"`
+		MIMEType    string `json:"mime_type"`
+		ContentType string `json:"content_type"`
+		Filename    string `json:"filename"`
 	}
-	_ = c.ShouldBindJSON(&body)
-	mode := strings.TrimSpace(body.Mode)
-	if mode == "" {
-		mode = "generated"
+	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+		var synErr *json.SyntaxError
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &synErr) || errors.As(err, &typeErr) || strings.TrimSpace(err.Error()) != "" {
+			resp.BadRequest(c, resp.CodeInvalidInput, "Invalid favicon payload")
+			return
+		}
 	}
-	updates := map[string]any{"stealth_favicon_mode": mode}
-	if strings.TrimSpace(body.Seed) != "" {
-		updates["stealth_favicon_seed"] = strings.TrimSpace(body.Seed)
+
+	action := strings.ToLower(strings.TrimSpace(body.Action))
+	mode := strings.ToLower(strings.TrimSpace(body.Mode))
+
+	// 2a. JSON base64 custom upload
+	if mode == stealth.FaviconModeCustom || action == "upload" || strings.TrimSpace(body.Data) != "" {
+		rawData, uriMIME, decErr := stealth.DecodeBase64Favicon(body.Data)
+		if decErr != nil {
+			resp.BadRequest(c, resp.CodeInvalidInput, decErr.Error())
+			return
+		}
+		mimeHint := strings.TrimSpace(body.MIME)
+		if mimeHint == "" {
+			mimeHint = strings.TrimSpace(body.MIMEType)
+		}
+		if mimeHint == "" {
+			mimeHint = strings.TrimSpace(body.ContentType)
+		}
+		if mimeHint == "" {
+			mimeHint = uriMIME
+		}
+		if mimeHint == "" {
+			mimeHint = stealth.MimeFromExtension(filepath.Ext(body.Filename))
+		}
+
+		normalizedMIME, valErr := stealth.ValidateCustomFavicon(rawData, mimeHint)
+		if valErr != nil {
+			resp.BadRequest(c, resp.CodeInvalidInput, valErr.Error())
+			return
+		}
+
+		if err := h.services.Setting.SaveBatch(ctx, map[string]any{
+			stealth.SettingKeyFaviconMode: stealth.FaviconModeCustom,
+			stealth.SettingKeyFaviconData: base64.StdEncoding.EncodeToString(rawData),
+			stealth.SettingKeyFaviconMIME: normalizedMIME,
+		}); err != nil {
+			writeErr(c, err)
+			return
+		}
+		if err := fav.SetCustom(rawData, normalizedMIME); err != nil {
+			resp.BadRequest(c, resp.CodeInvalidInput, err.Error())
+			return
+		}
+
+		c.Header("Cache-Control", "no-store")
+		resp.OK(c, formatFaviconStateResponse(fav.State()))
+		return
 	}
-	_ = h.services.Setting.SaveBatch(ctx, updates)
-	resp.OK(c, gin.H{"favicon_url": fmt.Sprintf("/favicon.svg?v=%d", time.Now().Unix())})
+
+	// 2b. Reset from custom back to generated seed
+	if action == "reset" {
+		seed := strings.TrimSpace(body.Seed)
+		if seed == "" {
+			seed = strings.TrimSpace(h.services.Setting.GetString(ctx, stealth.SettingKeyFaviconSeed, ""))
+		}
+		if seed == "" {
+			seed = fav.Seed()
+		}
+		if err := h.services.Setting.SaveBatch(ctx, map[string]any{
+			stealth.SettingKeyFaviconMode: stealth.FaviconModeGenerated,
+			stealth.SettingKeyFaviconSeed: seed,
+			stealth.SettingKeyFaviconData: "",
+			stealth.SettingKeyFaviconMIME: "",
+		}); err != nil {
+			writeErr(c, err)
+			return
+		}
+		st := fav.ResetToGenerated(seed)
+		c.Header("Cache-Control", "no-store")
+		resp.OK(c, formatFaviconStateResponse(st))
+		return
+	}
+
+	// 2c. Regenerate deterministic generated seed icon
+	if action == "regenerate" || body.Regenerate || mode == "" || mode == stealth.FaviconModeGenerated || mode == "seeded" {
+		seed := strings.TrimSpace(body.Seed)
+		if seed == "" {
+			seed = stealth.GenerateFaviconSeed()
+			if seed == fav.Seed() {
+				seed = stealth.GenerateFaviconSeed()
+			}
+		}
+		if err := h.services.Setting.SaveBatch(ctx, map[string]any{
+			stealth.SettingKeyFaviconMode: stealth.FaviconModeGenerated,
+			stealth.SettingKeyFaviconSeed: seed,
+			stealth.SettingKeyFaviconData: "",
+			stealth.SettingKeyFaviconMIME: "",
+		}); err != nil {
+			writeErr(c, err)
+			return
+		}
+		st := fav.RegenerateSeed(seed)
+		c.Header("Cache-Control", "no-store")
+		resp.OK(c, formatFaviconStateResponse(st))
+		return
+	}
+
+	resp.BadRequest(c, resp.CodeInvalidInput, "Unsupported favicon mode or action")
 }
 
 // --- Migration Wizard ---

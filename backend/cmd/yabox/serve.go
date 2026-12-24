@@ -105,15 +105,19 @@ func runServe(args []string) error {
 
 	sched := scheduler.NewScheduler(db, store, services, workers)
 
-	// 6. Wire stealth responder, unique favicon handler, and in-memory SPA host.
+	// 6. Wire stealth responder, unique favicon handler (restoring persisted state), and in-memory SPA host.
 	responder := stealth.NewResponder(cfg)
 	favicon := stealth.NewFaviconHandler(cfg)
+	if err := favicon.LoadFromSettings(context.Background(), services.Setting); err != nil {
+		slog.Warn("load persisted favicon warning", "error", err)
+	}
 	spa, err := stealth.NewSPAHandler(cfg, responder, func() string {
 		return services.Setting.EffectiveBrandName(context.Background())
 	})
 	if err != nil {
 		return fmt.Errorf("initialize SPA handler: %w", err)
 	}
+	spa.SetFaviconHandler(favicon)
 
 	// 7. Build complete Gin HTTP/WS router.
 	router := handler.NewRouter(handler.Dependencies{

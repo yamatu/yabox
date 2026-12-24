@@ -7,6 +7,7 @@ import (
 
 	"yabox/internal/config"
 	"yabox/internal/service"
+	"yabox/internal/stealth"
 	"yabox/pkg/crypto"
 	"yabox/pkg/resp"
 )
@@ -26,6 +27,7 @@ var supportedPublicLocales = []string{
 type PublicHandler struct {
 	cfg      *config.Config
 	services *service.Container
+	favicon  *stealth.FaviconHandler
 }
 
 // NewPublicHandler constructs a PublicHandler.
@@ -34,6 +36,14 @@ func NewPublicHandler(cfg *config.Config, services *service.Container) *PublicHa
 		cfg = config.Default()
 	}
 	return &PublicHandler{cfg: cfg, services: services}
+}
+
+// SetFaviconHandler attaches the live FaviconHandler so /pub/bootstrap reflects the active favicon URL.
+func (h *PublicHandler) SetFaviconHandler(f *stealth.FaviconHandler) {
+	if h == nil {
+		return
+	}
+	h.favicon = f
 }
 
 // RegisterRoutes mounts {api}/pub/* endpoints.
@@ -114,11 +124,19 @@ func (h *PublicHandler) Bootstrap(c *gin.Context) {
 	primaryColor := emptyStrNil(st.GetString(ctx, "frontend_primary_color", ""))
 	bgURL := emptyStrNil(st.GetString(ctx, "frontend_background_url", ""))
 
+	faviconURL := "/favicon.svg"
+	if h.favicon != nil {
+		if st := h.favicon.State(); st.FaviconURL != "" {
+			faviconURL = st.FaviconURL
+		}
+	}
+
 	resp.OK(c, gin.H{
 		"brand": gin.H{
 			"name":            brandName,
 			"tagline":         tagline,
 			"logo_url":        logoURL,
+			"favicon_url":     faviconURL,
 			"tos_url":         tosURL,
 			"currency":        currency,
 			"currency_symbol": currencySymbol,

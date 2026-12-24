@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -66,6 +67,205 @@ function formatHeartbeatHint(unixSec: number | null | undefined, locale: string)
     return isZh ? `${diffSec}秒前` : `${diffSec}s ago`;
   }
   return formatRelativeTime(unixSec, locale);
+}
+
+interface PermissionGroupsCellProps {
+  groupIds: number[];
+  groupMap: Map<number, string>;
+  popoverTitle: (count: number) => string;
+  moreAria: (count: number) => string;
+}
+
+const POPOVER_WIDTH = 264;
+const POPOVER_MARGIN = 12;
+
+function PermissionGroupsCell({
+  groupIds,
+  groupMap,
+  popoverTitle,
+  moreAria,
+}: PermissionGroupsCellProps) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number; placeAbove: boolean } | null>(
+    null,
+  );
+
+  const isOpen = hovered || pinned;
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const placeAbove = spaceBelow < 220 && rect.top > 200;
+    const rawLeft = rect.right - POPOVER_WIDTH;
+    const left = Math.min(
+      Math.max(POPOVER_MARGIN, rawLeft),
+      Math.max(POPOVER_MARGIN, window.innerWidth - POPOVER_WIDTH - POPOVER_MARGIN),
+    );
+    const top = placeAbove ? rect.top - 8 : rect.bottom + 6;
+    setCoords({ top, left, placeAbove });
+  }, []);
+
+  const openOnHover = () => {
+    clearCloseTimer();
+    updatePosition();
+    setHovered(true);
+  };
+
+  const scheduleHoverClose = () => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setHovered(false);
+    }, 120);
+  };
+
+  const togglePinned = () => {
+    clearCloseTimer();
+    updatePosition();
+    setPinned((prev) => {
+      const next = !prev;
+      if (!next) setHovered(false);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    return () => clearCloseTimer();
+  }, [clearCloseTimer]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    updatePosition();
+
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        (triggerRef.current?.contains(target) || popoverRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setPinned(false);
+      setHovered(false);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPinned(false);
+        setHovered(false);
+      }
+    };
+
+    const onScrollOrResize = (e: Event) => {
+      if (e.type === 'scroll' && popoverRef.current?.contains(e.target as Node | null)) {
+        return;
+      }
+      setPinned(false);
+      setHovered(false);
+    };
+
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+    };
+  }, [isOpen, updatePosition]);
+
+  if (groupIds.length === 0) {
+    return <span className="text-xs text-[var(--ink-muted)]">—</span>;
+  }
+
+  const resolvedGroups = groupIds.map((gid) => ({
+    id: gid,
+    name: groupMap.get(gid) ?? `#${gid}`,
+  }));
+  const visibleGroups = resolvedGroups.slice(0, 2);
+  const overflowCount = resolvedGroups.length - visibleGroups.length;
+
+  return (
+    <div className="flex max-w-[160px] flex-wrap items-center gap-1">
+      {visibleGroups.map((g, index) => (
+        <Badge
+          key={g.id}
+          variant="primary"
+          size="sm"
+          title={g.name}
+          className={index === 1 && overflowCount > 0 ? 'max-w-[114px]' : 'max-w-[136px]'}
+        >
+          <span className="truncate">{g.name}</span>
+        </Badge>
+      ))}
+      {overflowCount > 0 ? (
+        <button
+          ref={triggerRef}
+          type="button"
+          onMouseEnter={openOnHover}
+          onMouseLeave={scheduleHoverClose}
+          onClick={togglePinned}
+          aria-expanded={isOpen}
+          aria-label={moreAria(resolvedGroups.length)}
+          className={`inline-flex h-5 shrink-0 items-center rounded-full border px-1.5 text-[11px] font-medium tabular-nums transition-colors cursor-pointer ${
+            isOpen
+              ? 'border-[var(--accent-primary)]/45 bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+              : 'border-[var(--border-default)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:border-[var(--accent-primary)]/40 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]'
+          }`}
+        >
+          +{overflowCount}
+        </button>
+      ) : null}
+
+      {isOpen && coords && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={popoverRef}
+              role="dialog"
+              onMouseEnter={clearCloseTimer}
+              onMouseLeave={scheduleHoverClose}
+              style={{
+                top: coords.top,
+                left: coords.left,
+                width: POPOVER_WIDTH,
+                transform: coords.placeAbove ? 'translateY(-100%)' : undefined,
+              }}
+              className="fixed z-50 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-default)] bg-[var(--surface-card)] p-3 shadow-[var(--shadow-elevated)]"
+            >
+              <div className="mb-2 border-b border-[var(--border-default)]/70 pb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                {popoverTitle(resolvedGroups.length)}
+              </div>
+              <div className="flex max-h-56 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+                {resolvedGroups.map((g) => (
+                  <span
+                    key={g.id}
+                    className="inline-flex max-w-full items-center rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium leading-4 text-[var(--accent-primary)] break-all"
+                  >
+                    {g.name}
+                  </span>
+                ))}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  );
 }
 
 export function NodesPage() {
@@ -281,8 +481,8 @@ export function NodesPage() {
     {
       key: 'id',
       header: t('nodes.col.id'),
-      headerClassName: 'px-2.5',
-      className: 'px-2.5',
+      headerClassName: 'px-2',
+      className: 'px-2',
       render: (r) => (
         <div className="font-mono text-xs tabular-nums whitespace-nowrap">
           <div className="font-semibold text-[var(--ink-primary)]">#{r.id}</div>
@@ -293,8 +493,8 @@ export function NodesPage() {
     {
       key: 'show',
       header: t('nodes.col.show'),
-      headerClassName: 'px-2.5',
-      className: 'px-2.5',
+      headerClassName: 'px-2',
+      className: 'px-2',
       render: (r) => (
         <Switch
           checked={r.show}
@@ -305,8 +505,8 @@ export function NodesPage() {
     {
       key: 'name',
       header: t('nodes.col.node'),
-      headerClassName: 'px-3',
-      className: 'px-3',
+      headerClassName: 'px-2.5',
+      className: 'px-2.5',
       render: (r) => {
         const effectiveStatus = r.available_status ?? r.status;
         const isAbnormal = effectiveStatus === 2;
@@ -330,25 +530,32 @@ export function NodesPage() {
           (isOnline || isAbnormal) && r.last_check_at
             ? formatHeartbeatHint(r.last_check_at, locale)
             : '';
+        const visibleTags = r.tags.slice(0, 2);
+        const extraTagsCount = Math.max(0, r.tags.length - visibleTags.length);
 
         return (
-          <div className="min-w-[160px] max-w-[260px] space-y-1">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="min-w-[220px] max-w-[260px] 2xl:max-w-[300px]">
+            <div className="flex min-w-0 items-center gap-2">
               <span
-                className="inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-white"
+                className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-white"
                 style={{ backgroundColor: getProtocolColor(r.type) }}
               >
                 {r.type}
               </span>
-              <span className="truncate font-medium text-[var(--ink-primary)]" title={r.name}>
+              <span
+                className="min-w-0 flex-1 truncate font-medium text-[var(--ink-primary)]"
+                title={r.name}
+              >
                 {r.name}
               </span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               <span
-                className={`inline-flex shrink-0 items-center gap-1 text-[11px] font-medium ${statusTextClass}`}
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium ${statusTextClass}`}
                 title={r.last_check_at ? formatDateTime(r.last_check_at, locale) : undefined}
               >
-                <span className={`h-1.5 w-1.5 rounded-full ${statusDot}`} />
-                {statusText}
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
+                <span>{statusText}</span>
                 {heartbeatHint ? (
                   <span className="font-normal opacity-75 tabular-nums">· {heartbeatHint}</span>
                 ) : null}
@@ -363,16 +570,22 @@ export function NodesPage() {
                   {t('nodes.childOf', { id: r.parent_id })}
                 </Badge>
               ) : null}
+              {visibleTags.map((tag) => (
+                <Badge key={tag} variant="neutral" size="sm" title={tag} className="max-w-[80px]">
+                  <span className="truncate">{tag}</span>
+                </Badge>
+              ))}
+              {extraTagsCount > 0 ? (
+                <Badge
+                  variant="neutral"
+                  size="sm"
+                  title={r.tags.join(', ')}
+                  className="cursor-default"
+                >
+                  +{extraTagsCount}
+                </Badge>
+              ) : null}
             </div>
-            {r.tags.length > 0 ? (
-              <div className="flex flex-wrap gap-1">
-                {r.tags.map((tag) => (
-                  <Badge key={tag} variant="neutral" size="sm">
-                    {tag}
-                  </Badge>
-                ))}
-              </div>
-            ) : null}
           </div>
         );
       },
@@ -380,47 +593,59 @@ export function NodesPage() {
     {
       key: 'address',
       header: t('nodes.col.addrDeploy'),
-      headerClassName: 'px-3',
-      className: 'px-3',
-      render: (r) => (
-        <div className="max-w-[205px] space-y-1 tabular-nums">
-          <button
-            type="button"
-            title={`${r.host}:${r.port}`}
-            onClick={async () => {
-              const ok = await copyToClipboard(`${r.host}:${r.port}`);
-              if (ok) toast.success(t('nodes.toast.addrCopied'));
-            }}
-            className="block max-w-full truncate font-mono text-xs text-[var(--ink-primary)] transition-colors hover:text-[var(--accent-primary)] cursor-pointer"
-          >
-            {r.host}:{r.port}
-          </button>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
-            <Badge variant={r.machine_id ? 'info' : 'neutral'} size="sm">
-              {r.machine_id
-                ? hostMap.get(r.machine_id) ?? t('nodes.hostLabel', { id: r.machine_id })
-                : t('nodes.standalone')}
-            </Badge>
-            {String(r.server_port) !== String(r.port) ? (
-              <span>{t('nodes.listenPort', { port: r.server_port })}</span>
-            ) : null}
-            {r.load_status && typeof r.load_status.cpu === 'number' && Number.isFinite(r.load_status.cpu) ? (
-              <span>
-                {t('nodes.loadBrief', {
-                  cpu: Math.round(r.load_status.cpu),
-                  conns: r.load_status.connections ?? 0,
-                })}
-              </span>
-            ) : null}
+      headerClassName: 'px-2.5',
+      className: 'px-2.5',
+      render: (r) => {
+        const hostLabel = r.machine_id
+          ? hostMap.get(r.machine_id) ?? t('nodes.hostLabel', { id: r.machine_id })
+          : t('nodes.standalone');
+        return (
+          <div className="max-w-[165px] 2xl:max-w-[205px] space-y-1 tabular-nums">
+            <button
+              type="button"
+              title={`${r.host}:${r.port}`}
+              onClick={async () => {
+                const ok = await copyToClipboard(`${r.host}:${r.port}`);
+                if (ok) toast.success(t('nodes.toast.addrCopied'));
+              }}
+              className="block max-w-full truncate font-mono text-xs text-[var(--ink-primary)] transition-colors hover:text-[var(--accent-primary)] cursor-pointer"
+            >
+              {r.host}:{r.port}
+            </button>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+              <Badge
+                variant={r.machine_id ? 'info' : 'neutral'}
+                size="sm"
+                title={hostLabel}
+                className="max-w-[116px]"
+              >
+                <span className="truncate">{hostLabel}</span>
+              </Badge>
+              {String(r.server_port) !== String(r.port) ? (
+                <span className="whitespace-nowrap">
+                  {t('nodes.listenPort', { port: r.server_port })}
+                </span>
+              ) : null}
+              {r.load_status &&
+              typeof r.load_status.cpu === 'number' &&
+              Number.isFinite(r.load_status.cpu) ? (
+                <span className="whitespace-nowrap">
+                  {t('nodes.loadBrief', {
+                    cpu: Math.round(r.load_status.cpu),
+                    conns: r.load_status.connections ?? 0,
+                  })}
+                </span>
+              ) : null}
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: 'online',
       header: t('nodes.col.onlineRate'),
-      headerClassName: 'px-2.5',
-      className: 'px-2.5 whitespace-nowrap',
+      headerClassName: 'px-2',
+      className: 'px-2 whitespace-nowrap',
       render: (r) => (
         <div className="text-xs tabular-nums">
           <div className="font-medium text-[var(--ink-primary)]">
@@ -433,8 +658,8 @@ export function NodesPage() {
     {
       key: 'traffic',
       header: t('nodes.col.traffic'),
-      headerClassName: 'px-2.5',
-      className: 'px-2.5 whitespace-nowrap',
+      headerClassName: 'px-2',
+      className: 'px-2 whitespace-nowrap',
       render: (r) => {
         const used = (r.u ?? 0) + (r.d ?? 0);
         const capBytes = (r.traffic_limit ?? 0) * 1024 * 1024 * 1024;
@@ -453,24 +678,23 @@ export function NodesPage() {
     {
       key: 'groups',
       header: t('nodes.col.groups'),
-      headerClassName: 'px-3',
-      className: 'px-3',
+      headerClassName: 'px-2.5',
+      className: 'px-2.5',
       render: (r) => (
-        <div className="flex max-w-[140px] flex-wrap gap-1">
-          {r.group_ids.map((gid) => (
-            <Badge key={gid} variant="primary" size="sm">
-              {groupMap.get(gid) ?? `#${gid}`}
-            </Badge>
-          ))}
-        </div>
+        <PermissionGroupsCell
+          groupIds={r.group_ids}
+          groupMap={groupMap}
+          popoverTitle={(count) => t('nodes.groupsPopoverTitle', { count })}
+          moreAria={(count) => t('nodes.moreGroupsAria', { count })}
+        />
       ),
     },
     {
       key: 'actions',
       header: t('common.actions'),
       align: 'right',
-      headerClassName: 'px-2.5',
-      className: 'px-2.5 whitespace-nowrap',
+      headerClassName: 'px-2',
+      className: 'px-2 whitespace-nowrap',
       render: (r) => (
         <div className="flex items-center justify-end gap-0.5">
           <Button

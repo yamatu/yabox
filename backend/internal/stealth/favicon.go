@@ -2,24 +2,86 @@ package stealth
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"math/bits"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
 	"yabox/internal/config"
 )
 
+const (
+	// FaviconModeGenerated serves deterministic geometric SVG and ICO assets derived from a seed.
+	FaviconModeGenerated = "generated"
+	// FaviconModeCustom serves operator-uploaded custom SVG, PNG, or ICO bytes.
+	FaviconModeCustom = "custom"
+
+	// MaxCustomFaviconBytes limits uploaded custom favicon payloads to 512 KiB.
+	MaxCustomFaviconBytes = 512 * 1024
+
+	// Persistent v2_settings keys for live favicon state across restarts.
+	SettingKeyFaviconMode = "stealth_favicon_mode"
+	SettingKeyFaviconSeed = "stealth_favicon_seed"
+	SettingKeyFaviconData = "stealth_favicon_data"
+	SettingKeyFaviconMIME = "stealth_favicon_mime"
+
+	defaultFaviconCacheControl = "public, max-age=300, must-revalidate"
+)
+
+var (
+	pngMagic = []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
+
+	svgOpenTagRE        = regexp.MustCompile(`(?i)<\s*svg(?:\s|>|/)`)
+	svgCloseTagRE       = regexp.MustCompile(`(?i)</\s*svg\s*>`)
+	svgForbiddenTagRE   = regexp.MustCompile(`(?i)<\s*(script|foreignobject|iframe|object|embed|applet)\b`)
+	svgEventHandlerRE   = regexp.MustCompile(`(?i)(?:^|[\s/"'])on[a-z]+\s*=`)
+	svgDangerousProtoRE = regexp.MustCompile(`(?i)(?:javascript|vbscript)\s*:`)
+	svgDataHTMLRE       = regexp.MustCompile(`(?i)data\s*:\s*text/html`)
+)
+
+// FaviconSettingReader abstracts reading persisted favicon settings from v2_settings.
+type FaviconSettingReader interface {
+	GetString(ctx context.Context, key, def string) string
+}
+
+// FaviconState describes the live favicon configuration and cache-busting metadata.
+type FaviconState struct {
+	Mode        string `json:"mode"`
+	SeedSet     bool   `json:"seed_set"`
+	Version     string `json:"version"`
+	ETag        string `json:"etag"`
+	ContentType string `json:"content_type"`
+	IconHash    string `json:"icon_hash"`
+	FaviconURL  string `json:"favicon_url"`
+	ICOURL      string `json:"ico_url"`
+}
+
 // FaviconHandler serves either an operator-provided custom favicon or a deterministic,
-// deployment-unique SVG and binary ICO generated from SHA-256(stealth.favicon_seed).
+// deployment-unique SVG and binary ICO generated from SHA-256(seed), with lock-protected
+// live hot-reload and restart persistence via v2_settings.
 // This eliminates Xboard's missing /favicon.ico 404 (MMH3 -1631962392) and V2Board's -1386627685.
 type FaviconHandler struct {
+	mu          sync.RWMutex
+	defaultSeed string
+
+	mode string
+	seed string
+
 	icoBytes       []byte
 	icoContentType string
 	icoETag        string
@@ -27,6 +89,13 @@ type FaviconHandler struct {
 	svgBytes       []byte
 	svgContentType string
 	svgETag        string
+
+	customBytes []byte
+	customMIME  string
+
+	etag     string
+	version  string
+	iconHash string
 }
 
 // NewFaviconHandler initializes the per-instance favicon assets.
@@ -40,73 +109,515 @@ func NewFaviconHandler(cfg *config.Config) *FaviconHandler {
 		seed = "default-portal-seed"
 	}
 
-	svg := generateUniqueSVG(seed)
-	ico := generateUniqueICO(seed)
-
 	h := &FaviconHandler{
-		icoBytes:       ico,
+		defaultSeed:    seed,
+		mode:           FaviconModeGenerated,
+		seed:           seed,
+		icoBytes:       generateUniqueICO(seed),
 		icoContentType: "image/x-icon",
-		svgBytes:       svg,
+		svgBytes:       generateUniqueSVG(seed),
 		svgContentType: "image/svg+xml; charset=utf-8",
 	}
+	h.recomputeLocked()
 
 	if customPath := strings.TrimSpace(cfg.Stealth.FaviconPath); customPath != "" {
 		if data, err := os.ReadFile(customPath); err == nil && len(data) > 0 {
-			ext := strings.ToLower(filepath.Ext(customPath))
-			switch ext {
-			case ".svg":
-				h.svgBytes = data
-				h.svgContentType = "image/svg+xml; charset=utf-8"
-			case ".png":
-				h.icoBytes = data
-				h.icoContentType = "image/png"
-				h.svgBytes = data
-				h.svgContentType = "image/png"
-			default:
-				h.icoBytes = data
-				h.icoContentType = "image/x-icon"
-			}
+			_ = h.SetCustom(data, MimeFromExtension(filepath.Ext(customPath)))
 		}
 	}
 
-	h.icoETag = computeETag(h.icoBytes)
-	h.svgETag = computeETag(h.svgBytes)
 	return h
 }
 
-// ICOBytes returns the raw bytes served for /favicon.ico.
+// GenerateFaviconSeed returns a cryptographically random 32-hex seed string.
+func GenerateFaviconSeed() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("fallback-%p", &b)))
+		return hex.EncodeToString(sum[:16])
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// MimeFromExtension maps supported favicon file extensions to canonical MIME hints.
+func MimeFromExtension(ext string) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".ico":
+		return "image/x-icon"
+	default:
+		return ""
+	}
+}
+
+// DecodeBase64Favicon decodes raw standard/URL base64 or a `data:<mime>;base64,<data>` URI.
+func DecodeBase64Favicon(raw string) ([]byte, string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, "", errors.New("favicon data is empty")
+	}
+	var mimeHint string
+	if strings.HasPrefix(strings.ToLower(s), "data:") {
+		comma := strings.IndexByte(s, ',')
+		if comma < 0 {
+			return nil, "", errors.New("invalid favicon data URI")
+		}
+		header := s[5:comma]
+		if !strings.Contains(strings.ToLower(header), ";base64") {
+			return nil, "", errors.New("favicon data URI must be base64-encoded")
+		}
+		mimeHint = strings.TrimSpace(strings.Split(header, ";")[0])
+		s = strings.TrimSpace(s[comma+1:])
+	}
+	// Strip whitespace/newlines that may appear in formatted base64.
+	s = strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, s)
+	if len(s) > ((MaxCustomFaviconBytes*4)/3)+16 {
+		return nil, "", errors.New("favicon file exceeds 512KB limit")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(s)
+		if err != nil {
+			decoded, err = base64.URLEncoding.DecodeString(s)
+			if err != nil {
+				return nil, "", errors.New("invalid base64 favicon data")
+			}
+		}
+	}
+	return decoded, mimeHint, nil
+}
+
+// ValidateCustomFavicon validates size (<= 512KB), magic bytes / SVG structure, and SVG safety
+// (rejecting <script>, active tags, inline event handlers, and javascript:/vbscript: URIs).
+// Returns the canonical Content-Type to serve for the validated bytes.
+func ValidateCustomFavicon(data []byte, mimeHint string) (string, error) {
+	if len(data) == 0 {
+		return "", errors.New("favicon file is empty")
+	}
+	if len(data) > MaxCustomFaviconBytes {
+		return "", errors.New("favicon file exceeds 512KB limit")
+	}
+
+	hint := strings.ToLower(strings.TrimSpace(strings.Split(mimeHint, ";")[0]))
+	if hint != "" && hint != "application/octet-stream" && hint != "binary/octet-stream" {
+		switch hint {
+		case "image/png", "image/x-icon", "image/vnd.microsoft.icon", "image/ico", "image/icon", "image/svg+xml", "text/xml", "application/xml":
+		default:
+			return "", fmt.Errorf("unsupported favicon content type %q (allowed: .svg, .png, .ico)", hint)
+		}
+	}
+
+	// 1. PNG magic signature: \x89PNG\r\n\x1a\n
+	if len(data) >= len(pngMagic) && bytes.Equal(data[:len(pngMagic)], pngMagic) {
+		if hint == "image/svg+xml" {
+			return "", errors.New("favicon content does not match declared SVG content type")
+		}
+		return "image/png", nil
+	}
+
+	// 2. ICO magic header: reserved=0, type=1, count>=1, at least one 16-byte ICONDIRENTRY
+	if len(data) >= 22 &&
+		binary.LittleEndian.Uint16(data[0:2]) == 0 &&
+		binary.LittleEndian.Uint16(data[2:4]) == 1 &&
+		binary.LittleEndian.Uint16(data[4:6]) >= 1 {
+		if hint == "image/svg+xml" || hint == "image/png" {
+			return "", errors.New("favicon content does not match declared content type")
+		}
+		return "image/x-icon", nil
+	}
+
+	// 3. SVG document validation + strict XSS sanitization check
+	if isValidSVGPayload(data) {
+		if hint == "image/png" || hint == "image/x-icon" || hint == "image/vnd.microsoft.icon" {
+			return "", errors.New("favicon content does not match declared binary image type")
+		}
+		if err := validateSafeSVG(data); err != nil {
+			return "", err
+		}
+		return "image/svg+xml; charset=utf-8", nil
+	}
+
+	return "", errors.New("unsupported or invalid favicon format (allowed: .svg, .png, .ico)")
+}
+
+func isValidSVGPayload(data []byte) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) < 10 || trimmed[0] != '<' {
+		return false
+	}
+	if !svgOpenTagRE.Match(trimmed) {
+		return false
+	}
+	// Require closing </svg> or self-closing <svg .../>
+	return svgCloseTagRE.Match(trimmed) || bytes.Contains(trimmed, []byte("/>"))
+}
+
+func validateSafeSVG(data []byte) error {
+	if svgForbiddenTagRE.Match(data) {
+		return errors.New("uploaded SVG contains disallowed active tags (such as <script>)")
+	}
+	if svgEventHandlerRE.Match(data) {
+		return errors.New("uploaded SVG contains disallowed inline event handlers")
+	}
+	if svgDangerousProtoRE.Match(data) || svgDataHTMLRE.Match(data) {
+		return errors.New("uploaded SVG contains disallowed URI scheme")
+	}
+	return nil
+}
+
+// RegenerateSeed immediately switches to generated mode with newSeed (generating a fresh
+// cryptographically random 32-hex seed if newSeed is blank) and updates all live assets in memory.
+func (f *FaviconHandler) RegenerateSeed(newSeed string) FaviconState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	seed := strings.TrimSpace(newSeed)
+	if seed == "" {
+		seed = GenerateFaviconSeed()
+		if seed == f.seed {
+			seed = GenerateFaviconSeed()
+		}
+	}
+
+	f.mode = FaviconModeGenerated
+	f.seed = seed
+	f.customBytes = nil
+	f.customMIME = ""
+	f.svgBytes = generateUniqueSVG(seed)
+	f.svgContentType = "image/svg+xml; charset=utf-8"
+	f.icoBytes = generateUniqueICO(seed)
+	f.icoContentType = "image/x-icon"
+	f.recomputeLocked()
+	return f.stateLocked()
+}
+
+// SetCustom validates and activates an uploaded custom favicon (.svg, .png, .ico) immediately
+// in memory, serving it with its real Content-Type on both /favicon.svg and /favicon.ico.
+func (f *FaviconHandler) SetCustom(data []byte, mimeType string) error {
+	normalizedMIME, err := ValidateCustomFavicon(data, mimeType)
+	if err != nil {
+		return err
+	}
+
+	copied := append([]byte(nil), data...)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.mode = FaviconModeCustom
+	f.customBytes = copied
+	f.customMIME = normalizedMIME
+	f.recomputeLocked()
+	return nil
+}
+
+// ResetToGenerated switches back from custom mode to deterministic generated mode cleanly.
+// When seed is blank, it reuses the current/persisted seed or falls back to the configured default seed.
+func (f *FaviconHandler) ResetToGenerated(seed string) FaviconState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	target := strings.TrimSpace(seed)
+	if target == "" {
+		target = strings.TrimSpace(f.seed)
+	}
+	if target == "" {
+		target = strings.TrimSpace(f.defaultSeed)
+	}
+	if target == "" {
+		target = "default-portal-seed"
+	}
+
+	f.mode = FaviconModeGenerated
+	f.seed = target
+	f.customBytes = nil
+	f.customMIME = ""
+	f.svgBytes = generateUniqueSVG(target)
+	f.svgContentType = "image/svg+xml; charset=utf-8"
+	f.icoBytes = generateUniqueICO(target)
+	f.icoContentType = "image/x-icon"
+	f.recomputeLocked()
+	return f.stateLocked()
+}
+
+// State returns a thread-safe snapshot of the current live favicon metadata.
+func (f *FaviconHandler) State() FaviconState {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.stateLocked()
+}
+
+// Seed returns the active deterministic seed (retained even while custom mode is active).
+func (f *FaviconHandler) Seed() string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.seed
+}
+
+// LoadFromSettings restores persisted favicon mode, seed, or custom icon data from v2_settings
+// so regenerated seeds and custom uploads survive server restarts.
+func (f *FaviconHandler) LoadFromSettings(ctx context.Context, reader FaviconSettingReader) error {
+	if f == nil || reader == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(reader.GetString(ctx, SettingKeyFaviconMode, "")))
+	seed := strings.TrimSpace(reader.GetString(ctx, SettingKeyFaviconSeed, ""))
+	rawData := strings.TrimSpace(reader.GetString(ctx, SettingKeyFaviconData, ""))
+	rawMIME := strings.TrimSpace(reader.GetString(ctx, SettingKeyFaviconMIME, ""))
+
+	if seed != "" {
+		f.mu.Lock()
+		f.seed = seed
+		if mode != FaviconModeCustom && f.mode != FaviconModeCustom {
+			f.svgBytes = generateUniqueSVG(seed)
+			f.svgContentType = "image/svg+xml; charset=utf-8"
+			f.icoBytes = generateUniqueICO(seed)
+			f.icoContentType = "image/x-icon"
+			f.recomputeLocked()
+		}
+		f.mu.Unlock()
+	}
+
+	if mode == FaviconModeCustom {
+		if rawData == "" {
+			return nil
+		}
+		decoded, uriMIME, err := DecodeBase64Favicon(rawData)
+		if err != nil {
+			return fmt.Errorf("decode persisted custom favicon: %w", err)
+		}
+		mimeHint := rawMIME
+		if mimeHint == "" {
+			mimeHint = uriMIME
+		}
+		if err := f.SetCustom(decoded, mimeHint); err != nil {
+			return fmt.Errorf("load persisted custom favicon: %w", err)
+		}
+		return nil
+	}
+
+	if mode == FaviconModeGenerated || mode == "seeded" {
+		if seed != "" {
+			f.RegenerateSeed(seed)
+		} else {
+			f.ResetToGenerated("")
+		}
+	}
+
+	return nil
+}
+
+// ICOBytes returns a copy of the raw bytes currently served for /favicon.ico.
 func (f *FaviconHandler) ICOBytes() []byte {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	return append([]byte(nil), f.icoBytes...)
 }
 
-// SVGBytes returns the raw bytes served for /favicon.svg.
+// SVGBytes returns a copy of the raw bytes currently served for /favicon.svg.
 func (f *FaviconHandler) SVGBytes() []byte {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	return append([]byte(nil), f.svgBytes...)
 }
 
-// ServeICO handles GET /favicon.ico.
+// ServeICO handles GET/HEAD /favicon.ico.
 func (f *FaviconHandler) ServeICO(c *gin.Context) {
-	serveCachedBytes(c, f.icoBytes, f.icoContentType, f.icoETag, "public, max-age=86400")
+	f.mu.RLock()
+	data := append([]byte(nil), f.icoBytes...)
+	ct := f.icoContentType
+	etag := f.icoETag
+	version := f.version
+	f.mu.RUnlock()
+
+	serveCachedBytes(c, data, ct, etag, faviconCacheControl(c.Query("v"), version))
 }
 
-// ServeSVG handles GET /favicon.svg.
+// ServeSVG handles GET/HEAD /favicon.svg.
 func (f *FaviconHandler) ServeSVG(c *gin.Context) {
-	serveCachedBytes(c, f.svgBytes, f.svgContentType, f.svgETag, "public, max-age=86400")
+	f.mu.RLock()
+	data := append([]byte(nil), f.svgBytes...)
+	ct := f.svgContentType
+	etag := f.svgETag
+	version := f.version
+	f.mu.RUnlock()
+
+	serveCachedBytes(c, data, ct, etag, faviconCacheControl(c.Query("v"), version))
+}
+
+func faviconCacheControl(queryVersion, liveVersion string) string {
+	if v := strings.TrimSpace(queryVersion); v != "" && v != liveVersion {
+		return "no-cache"
+	}
+	return defaultFaviconCacheControl
+}
+
+func (f *FaviconHandler) recomputeLocked() {
+	if f.mode == FaviconModeCustom && len(f.customBytes) > 0 && f.customMIME != "" {
+		f.svgBytes = append([]byte(nil), f.customBytes...)
+		f.svgContentType = f.customMIME
+		f.icoBytes = append([]byte(nil), f.customBytes...)
+		f.icoContentType = f.customMIME
+		f.svgETag = computeETag(f.svgBytes)
+		f.icoETag = f.svgETag
+		f.etag = f.svgETag
+		f.version = computeVersion(f.customBytes)
+		f.iconHash = ComputeIconHash(f.customBytes)
+		return
+	}
+
+	f.mode = FaviconModeGenerated
+	f.svgETag = computeETag(f.svgBytes)
+	f.icoETag = computeETag(f.icoBytes)
+	f.etag = f.svgETag
+	f.version = computeVersion(f.svgBytes)
+	f.iconHash = ComputeIconHash(f.icoBytes)
+}
+
+func (f *FaviconHandler) stateLocked() FaviconState {
+	ct := f.svgContentType
+	if f.mode == FaviconModeCustom && f.customMIME != "" {
+		ct = f.customMIME
+	}
+	return FaviconState{
+		Mode:        f.mode,
+		SeedSet:     strings.TrimSpace(f.seed) != "",
+		Version:     f.version,
+		ETag:        f.etag,
+		ContentType: ct,
+		IconHash:    f.iconHash,
+		FaviconURL:  "/favicon.svg?v=" + f.version,
+		ICOURL:      "/favicon.ico?v=" + f.version,
+	}
 }
 
 func serveCachedBytes(c *gin.Context, data []byte, contentType, etag, cacheControl string) {
 	c.Header("ETag", etag)
 	c.Header("Cache-Control", cacheControl)
-	if match := c.GetHeader("If-None-Match"); match != "" && match == etag {
+	if matchesETagHeader(c.GetHeader("If-None-Match"), etag) {
 		c.Status(http.StatusNotModified)
 		return
 	}
 	c.Data(http.StatusOK, contentType, data)
 }
 
+func matchesETagHeader(header, etag string) bool {
+	if header == "" || etag == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(header)
+	if trimmed == "*" {
+		return true
+	}
+	normTarget := strings.TrimPrefix(etag, "W/")
+	for _, part := range strings.Split(trimmed, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "" {
+			continue
+		}
+		if cand == etag || strings.TrimPrefix(cand, "W/") == normTarget {
+			return true
+		}
+	}
+	return false
+}
+
 func computeETag(data []byte) string {
 	sum := sha256.Sum256(data)
 	return `"` + hex.EncodeToString(sum[:12]) + `"`
+}
+
+func computeVersion(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:8])
+}
+
+// ComputeIconHash computes the standard Shodan/FOFA MurmurHash3 (x86_32, seed 0)
+// over the RFC 2045 line-wrapped base64 encoding of the favicon bytes.
+func ComputeIconHash(data []byte) string {
+	if len(data) == 0 {
+		return "0"
+	}
+	return strconv.FormatInt(int64(murmur3_32(encodeBase64RFC2045(data), 0)), 10)
+}
+
+func encodeBase64RFC2045(data []byte) []byte {
+	raw := base64.StdEncoding.EncodeToString(data)
+	if len(raw) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(raw) + len(raw)/76 + 1)
+	for i := 0; i < len(raw); i += 76 {
+		end := i + 76
+		if end > len(raw) {
+			end = len(raw)
+		}
+		buf.WriteString(raw[i:end])
+		buf.WriteByte('\n')
+	}
+	return buf.Bytes()
+}
+
+func murmur3_32(data []byte, seed uint32) int32 {
+	const (
+		c1 uint32 = 0xcc9e2d51
+		c2 uint32 = 0x1b873593
+	)
+	h1 := seed
+	nblocks := len(data) / 4
+
+	for i := 0; i < nblocks; i++ {
+		k1 := binary.LittleEndian.Uint32(data[i*4 : i*4+4])
+		k1 *= c1
+		k1 = bits.RotateLeft32(k1, 15)
+		k1 *= c2
+
+		h1 ^= k1
+		h1 = bits.RotateLeft32(h1, 13)
+		h1 = h1*5 + 0xe6546b64
+	}
+
+	tail := data[nblocks*4:]
+	var k1 uint32
+	switch len(tail) {
+	case 3:
+		k1 ^= uint32(tail[2]) << 16
+		fallthrough
+	case 2:
+		k1 ^= uint32(tail[1]) << 8
+		fallthrough
+	case 1:
+		k1 ^= uint32(tail[0])
+		k1 *= c1
+		k1 = bits.RotateLeft32(k1, 15)
+		k1 *= c2
+		h1 ^= k1
+	}
+
+	h1 ^= uint32(len(data))
+	h1 ^= h1 >> 16
+	h1 *= 0x85ebca6b
+	h1 ^= h1 >> 13
+	h1 *= 0xc2b2ae35
+	h1 ^= h1 >> 16
+
+	return int32(h1)
 }
 
 // generateUniqueSVG builds a clean, deterministic 32x32 geometric SVG icon from SHA-256(seed).
@@ -130,11 +641,11 @@ func generateUniqueSVG(seed string) []byte {
 	fmt.Fprintf(&buf, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="%d" fill="%s"/>`, radius, bgHex)
 
 	// Build a horizontally symmetric 5x5 grid of 4x4 cells centered inside the 32x32 canvas (offset 6,6).
-	bits := binary.BigEndian.Uint32(sum[8:12])
+	bitsVal := binary.BigEndian.Uint32(sum[8:12])
 	for row := 0; row < 5; row++ {
 		for col := 0; col < 3; col++ {
 			bitIdx := uint(row*3 + col)
-			if (bits>>bitIdx)&1 == 0 {
+			if (bitsVal>>bitIdx)&1 == 0 {
 				continue
 			}
 			y := 6 + row*4
@@ -205,7 +716,7 @@ func generateUniqueICO(seed string) []byte {
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))
 
 	// Build a deterministic symmetric 5x5 glyph inside a rounded 16x16 square.
-	bits := binary.BigEndian.Uint32(sum[8:12])
+	bitsVal := binary.BigEndian.Uint32(sum[8:12])
 	isGlyph := func(x, y int) bool {
 		if x < 3 || x > 12 || y < 3 || y > 12 {
 			return false
@@ -216,7 +727,7 @@ func generateUniqueICO(seed string) []byte {
 			gx = 4 - gx
 		}
 		bitIdx := uint(gy*3 + gx)
-		return (bits>>bitIdx)&1 == 1
+		return (bitsVal>>bitIdx)&1 == 1
 	}
 
 	// XOR pixel data (bottom-up rows, BGRA order).

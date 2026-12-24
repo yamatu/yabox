@@ -2,6 +2,7 @@ package stealth
 
 import (
 	"bytes"
+	"fmt"
 	"html"
 	"io/fs"
 	"mime"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
 
@@ -25,7 +27,8 @@ const (
 )
 
 var (
-	titleTagRE = regexp.MustCompile(`(?is)<title>.*?</title>`)
+	titleTagRE    = regexp.MustCompile(`(?is)<title>.*?</title>`)
+	faviconLinkRE = regexp.MustCompile(`(?is)<link\b[^>]*rel=["']icon["'][^>]*>`)
 
 	// Forbidden / scanner-probed path prefixes that MUST always receive NeutralNotFound.
 	alwaysBlockedPrefixes = []string{
@@ -84,11 +87,21 @@ type SPAHandler struct {
 	cfg              *config.Config
 	responder        *Responder
 	titleFn          TitleResolver
+	favicon          atomic.Pointer[FaviconHandler]
 	consoleAllowlist []*net.IPNet
 
 	indexHTML   []byte
 	assets      map[string]*cachedAsset // clean slash-leading paths like "/static/e-abc.js"
 	decoyFiles  map[string]*cachedAsset // clean slash-leading paths when decoy_mode == "static"
+}
+
+// SetFaviconHandler attaches the live FaviconHandler so RenderIndexHTML emits the current
+// versioned favicon link (with accurate MIME type) on every fresh page load.
+func (h *SPAHandler) SetFaviconHandler(f *FaviconHandler) {
+	if h == nil {
+		return
+	}
+	h.favicon.Store(f)
 }
 
 // NewSPAHandler loads frontendDist (cfg.Server.FrontendDist) and optional decoy_dir into memory.
@@ -341,13 +354,27 @@ func (h *SPAHandler) EffectiveTitle() string {
 	return fallback
 }
 
-// RenderIndexHTML returns the current index.html bytes with dynamic title applied.
+// RenderIndexHTML returns the current index.html bytes with dynamic title and live favicon applied.
 func (h *SPAHandler) RenderIndexHTML() []byte {
 	if len(h.indexHTML) == 0 {
 		return nil
 	}
 	escaped := "<title>" + html.EscapeString(h.EffectiveTitle()) + "</title>"
-	return titleTagRE.ReplaceAll(h.indexHTML, []byte(escaped))
+	rendered := titleTagRE.ReplaceAll(h.indexHTML, []byte(escaped))
+	if fav := h.favicon.Load(); fav != nil {
+		st := fav.State()
+		if st.FaviconURL != "" {
+			cleanMIME := strings.TrimSpace(strings.Split(st.ContentType, ";")[0])
+			if cleanMIME == "" {
+				cleanMIME = "image/svg+xml"
+			}
+			link := fmt.Sprintf(`<link rel="icon" type="%s" href="%s" />`, html.EscapeString(cleanMIME), html.EscapeString(st.FaviconURL))
+			if faviconLinkRE.Match(rendered) {
+				rendered = faviconLinkRE.ReplaceAll(rendered, []byte(link))
+			}
+		}
+	}
+	return rendered
 }
 
 // Asset returns a loaded in-memory asset by clean URL path (useful for tests/diagnostics).

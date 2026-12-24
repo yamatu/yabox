@@ -246,6 +246,24 @@ export interface AppearanceConfigDTO {
   custom_css: string | null;
   favicon_mode: 'generated' | 'custom';
   favicon_url: string;
+  favicon_ico_url?: string;
+  favicon_version?: string;
+  favicon_etag?: string;
+  favicon_content_type?: string;
+  favicon_hash?: string;
+}
+
+export interface AppearanceFaviconResponseDTO {
+  mode?: 'generated' | 'custom';
+  favicon_mode?: 'generated' | 'custom';
+  seed_set?: boolean;
+  version?: string;
+  favicon_version?: string;
+  etag?: string;
+  content_type?: string;
+  icon_hash?: string;
+  favicon_url: string;
+  ico_url?: string;
 }
 
 // ============================================================================
