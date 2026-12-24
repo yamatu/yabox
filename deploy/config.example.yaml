@@ -1,0 +1,174 @@
+# =============================================================================
+# Yabox Configuration Reference (Synced 1-to-1 with internal/config/config.go)
+#
+# SECURITY & STEALTH RECOMMENDATIONS:
+#   1. Randomize routes.* prefixes per deployment so path-based scanners cannot
+#      identify your panel.
+#   2. Leave auth.jwt_secret and stealth.favicon_seed blank (or set strong random
+#      hex) — Yabox auto-generates cryptographic random values when left blank or
+#      set to placeholder values.
+#   3. Keep legacy_bridge.*.enabled = false unless actively executing a timed
+#      zero-downtime Xboard fleet cutover.
+#
+# Every setting can also be overridden via YABOX_* environment variables
+# (e.g. YABOX_DB_DRIVER, YABOX_DB_DSN, YABOX_ROUTES_CONSOLE_PREFIX).
+# =============================================================================
+
+server:
+  # HTTP listen address. Bind 127.0.0.1:8080 behind Nginx/Caddy, or :8080 in Docker.
+  listen: "127.0.0.1:8080"
+  # Reverse proxy IPs/CIDRs trusted for X-Forwarded-For / X-Real-IP headers.
+  trusted_proxies:
+    - "127.0.0.1"
+    - "::1"
+  # Directory containing compiled Vite SPA assets (index.html + static/*).
+  frontend_dist: "./web"
+  # Log verbosity: debug | info | warn | error
+  log_level: "info"
+  # HTTP server read/write timeouts in seconds.
+  read_timeout_sec: 30
+  write_timeout_sec: 60
+
+database:
+  # Supported drivers: sqlite | mysql | postgres
+  driver: "sqlite"
+  # Driver-specific DSN:
+  #   sqlite:   "./data/app.db" (pure-Go WAL mode, zero CGO)
+  #   mysql:    "user:pass@tcp(127.0.0.1:3306)/xboard?charset=utf8mb4&parseTime=True&loc=UTC"
+  #   postgres: "postgres://user:pass@127.0.0.1:5432/xboard?sslmode=disable"
+  dsn: "./data/app.db"
+  # Keep "v2_" for seamless drop-in compatibility with existing Xboard databases.
+  table_prefix: "v2_"
+  # Timezone for naive SQL DATETIME/TIMESTAMP columns (matches Xboard's default Asia/Shanghai
+  # so Shadowsocks-2022 server_key derivation from v2_server.created_at stays byte-for-byte identical).
+  # Override via YABOX_DB_TIMEZONE (e.g. "UTC" for pure UTC deployments).
+  timezone: "Asia/Shanghai"
+  max_open: 50
+  max_idle: 10
+  # GORM SQL logger verbosity: silent | error | warn | info
+  log_level: "warn"
+
+redis:
+  # Set enabled: true for multi-instance HA deployments (WebSocket PubSub + shared cache).
+  # When false, Yabox runs cleanly with its zero-dependency in-memory cache/PubSub store.
+  enabled: false
+  addr: "127.0.0.1:6379"
+  password: ""
+  db: 0
+  prefix: "yb:"
+
+# Unified cache block (automatically synchronized with redis.* when redis.enabled: true).
+cache:
+  driver: "memory" # memory | redis
+  addr: "127.0.0.1:6379"
+  password: ""
+  db: 0
+  prefix: "yb:"
+
+auth:
+  # 64-char random hex secret. Auto-generated cryptographically if blank or placeholder.
+  jwt_secret: "CHANGE_ME_TO_64_CHAR_RANDOM_HEX"
+  # Neutral HttpOnly session cookie name (replaces laravel_session / xboard_session).
+  cookie_name: "sid"
+  # Neutral SPA auth header name (Authorization: Bearer <token> is also accepted).
+  header_name: "X-Session-Token"
+  # Session access / refresh lifetimes in seconds.
+  access_ttl_sec: 86400
+  refresh_ttl_sec: 2592000
+  # Set true during Xboard Mode A cutover to keep existing non-expired Laravel Sanctum
+  # personal_access_tokens valid without forcing users to sign in again.
+  accept_legacy_sanctum: false
+
+routes:
+  # Customize/randomize every mount prefix per deployment (no frontend rebuild needed!).
+  # All non-empty prefixes must be distinct and start with "/".
+  api_prefix: "/gw"          # Public, Auth, Portal, and Console JSON API root
+  console_prefix: "/ops"     # Operator Console SPA entry & Console API slug ({api}{console}/*)
+  portal_prefix: ""          # Optional separate User Portal entry when stealth.decoy_mode == "static" (e.g. "/app")
+  sub_prefix: "/feed"        # User subscription fetch prefix ({sub}/:token)
+  node_prefix: "/edge"       # Proxy node HTTP sync & WebSocket stream ({node}/stream)
+  client_prefix: ""          # Optional stealth Xboard-Mihomo/V1 client prefix (default "" disabled; e.g. "/c8x2")
+  hook_prefix: "/cb"         # Payment gateway callbacks & Telegram Bot webhook
+  asset_prefix: "/static"    # Immutable hashed SPA JS/CSS asset prefix
+
+stealth:
+  # Empty "" suppresses the HTTP Server header completely; or set e.g. "nginx".
+  server_header: ""
+  # Optional extra neutral HTTP response headers (e.g. Referrer-Policy).
+  custom_headers: {}
+  # Strict same-origin when empty (no Access-Control-Allow-Origin emitted).
+  cors_allowed_origins: []
+  # Return exact neutral 404 for unauthenticated/non-admin probes against {console_prefix}
+  # and {api}{console_prefix}/* — prevents admin slug enumeration!
+  hide_console_as_404: true
+  # Optional IP/CIDR allowlist for Operator Console access (empty = allow all authenticated admins).
+  console_ip_allowlist: []
+  # Return identical neutral 404/decoy on all unknown & legacy Xboard/V2Board paths.
+  neutral_not_found: true
+  # Decoy mode for 404s (and optionally "/" when decoy_mode == "static"):
+  #   none     — minimal plain-text "404 Not Found"
+  #   nginx404 — minimal 153-byte generic HTML 404 page (recommended default)
+  #   static   — serve benign static site from decoy_dir on "/" (pair with routes.portal_prefix)
+  decoy_mode: "nginx404"
+  decoy_dir: ""
+  # Neutral HTML <title> fallback (automatically overrides literal "XBoard"/"Xboard" DB app_name).
+  brand_title: "Portal"
+  # Optional path to custom .ico/.svg/.png favicon; if blank, a unique favicon is derived from favicon_seed.
+  favicon_path: ""
+  # Random per-deployment seed producing a unique icon_hash (auto-generated if blank or placeholder).
+  favicon_seed: "CHANGE_ME_PER_DEPLOYMENT"
+  # Suppress any legacy Xboard/V2Board hints in responses and subscription filenames.
+  disable_legacy_hint: true
+
+# =============================================================================
+# Opt-In Legacy Xboard Transition Bridges (ALL DISABLED BY DEFAULT)
+# Enable ONLY temporarily during a live Xboard -> Yabox migration cutover.
+# Every unauthenticated or gate-failing probe still receives exact neutral 404.
+# =============================================================================
+legacy_bridge:
+  node_bridge:
+    enabled: false
+    # Strongly recommended: isolate legacy node sync onto a dedicated non-public hostname.
+    allowed_hosts: []
+    # Strongly recommended: restrict legacy node bridge to your exact VPS node IP CIDRs.
+    allowed_cidrs: []
+    # Optional extra shared-secret HTTP header gate (e.g. "X-Sync-Gate").
+    require_header: ""
+    require_value: ""
+    # Individual legacy endpoint groups (ignored unless enabled: true).
+    enable_v1_uniproxy: true   # /api/v1/server/UniProxy/{config,user,push,alive,alivelist,status}
+    enable_v1_tidalab: false   # /api/v1/server/{Shadowsocks,Trojan}Tidalab/*
+    enable_v2_server: true     # /api/v2/server/{handshake,config,user,push,alive,alivelist,status,report,machine/*}
+    enable_legacy_ws: false    # /ws (authenticated BEFORE upgrade; neutral 404 on failure)
+    # Optional RFC3339 automatic shutoff timestamp (e.g. "2027-02-01T00:00:00Z").
+    sunset_at: ""
+
+  sub_bridge:
+    enabled: false
+    # Legacy subscription URL paths kept alive during client transition.
+    legacy_paths:
+      - "/s"
+      - "/api/v1/client/subscribe"
+    # Strongly recommended: serve legacy subscriptions only on a dedicated subscription hostname.
+    allowed_hosts: []
+    # Optional extra query gate (e.g. "k=9f3b..." or key presence check).
+    require_query: ""
+    # Optional RFC3339 automatic shutoff timestamp (e.g. "2027-03-01T00:00:00Z").
+    sunset_at: ""
+
+  # Opt-in bare-origin Xboard V1 client bridge (for immutable Xboard-Mihomo builds pointing at bare https://host).
+  # DISABLED by default for 0/12 FOFA exposure. Prefer `routes.client_prefix: "/c8x2"` when you control config.json.
+  # Every request failing ANY gate below receives byte-for-byte neutral 404.
+  client_bridge:
+    enabled: false
+    # Restrict bare-origin /api/v1/* client bridge to specific hostnames (e.g. ["v5.yamatu.xyz"]).
+    allowed_hosts: []
+    # Optional source IP/CIDR allowlist.
+    allowed_cidrs: []
+    # Strongly recommended: match Xboard-Mihomo's `security.user_agents.{api_encrypted,domain_racing_test}` UAs!
+    allowed_user_agents: []
+    # Optional extra shared-secret HTTP header gate (e.g. "X-Client-Gate").
+    require_header: ""
+    require_value: ""
+    # Optional RFC3339 automatic shutoff timestamp (e.g. "2027-06-01T00:00:00Z").
+    sunset_at: ""

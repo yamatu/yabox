@@ -1,0 +1,131 @@
+# =============================================================================
+# Yabox Production Docker Compose Stack
+#
+# Profile 1 (Default — Standalone SQLite + In-Memory Cache, zero external deps):
+#   docker compose up -d
+#
+# Profile 2 (High-Availability — MySQL 8.4 + Redis 7):
+#   docker compose --profile ha up -d
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # Standalone Mode (Default): SQLite (WAL) + In-Memory Cache
+  # ---------------------------------------------------------------------------
+  yabox:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: yabox:latest
+    container_name: yabox
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      TZ: UTC
+      YABOX_SERVER_LISTEN: ":8080"
+      YABOX_SERVER_FRONTEND_DIST: "/app/web"
+      YABOX_DB_DRIVER: "sqlite"
+      YABOX_DB_DSN: "/data/app.db"
+      YABOX_DB_TIMEZONE: "Asia/Shanghai"
+      YABOX_CACHE_DRIVER: "memory"
+    volumes:
+      # Mount your customized config.yaml read-only (optional if using ENV overrides)
+      - ./config.yaml:/data/config.yaml:ro
+      - yabox-data:/data
+    healthcheck:
+      # Neutral TCP port probe — avoids exposing any /healthz fingerprint endpoint
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8080 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # High-Availability Mode (--profile ha): MySQL 8.4 + Redis 7
+  # ---------------------------------------------------------------------------
+  yabox-ha:
+    profiles: ["ha"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: yabox:latest
+    container_name: yabox-ha
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      TZ: UTC
+      YABOX_SERVER_LISTEN: ":8080"
+      YABOX_SERVER_FRONTEND_DIST: "/app/web"
+      YABOX_DB_DRIVER: "mysql"
+      YABOX_DB_DSN: "${YABOX_MYSQL_DSN:-yabox:CHANGE_ME_STRONG_PASS@tcp(mysql:3306)/yabox?charset=utf8mb4&parseTime=True&loc=Asia%2FShanghai}"
+      YABOX_DB_TABLE_PREFIX: "v2_"
+      YABOX_DB_TIMEZONE: "Asia/Shanghai"
+      YABOX_REDIS_ENABLED: "true"
+      YABOX_REDIS_ADDR: "redis:6379"
+      YABOX_REDIS_PASSWORD: "${YABOX_REDIS_PASSWORD:-}"
+      YABOX_REDIS_DB: "0"
+    volumes:
+      - ./config.yaml:/data/config.yaml:ro
+      - yabox-ha-data:/data
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8080 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  mysql:
+    profiles: ["ha"]
+    image: mysql:8.4
+    container_name: yabox-mysql
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=caching_sha2_password
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-CHANGE_ME_ROOT_PASS}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-yabox}"
+      MYSQL_USER: "${MYSQL_USER:-yabox}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:-CHANGE_ME_STRONG_PASS}"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  redis:
+    profiles: ["ha"]
+    image: redis:7-alpine
+    container_name: yabox-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  yabox-data:
+  yabox-ha-data:
+  mysql-data:
+  redis-data:

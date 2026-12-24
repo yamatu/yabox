@@ -1,0 +1,41 @@
+# VCS & IDE artifacts
+.git
+.gitignore
+.idea
+.vscode
+.DS_Store
+Thumbs.db
+
+# Frontend build artifacts & local dependencies (installed cleanly inside Stage 1)
+frontend/node_modules
+frontend/dist
+frontend/.vite
+
+# Backend local binaries & test artifacts
+backend/bin
+backend/*.exe
+backend/yabox
+*.exe
+
+# Local databases, backups, and runtime state
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.jsonl.gz
+*.ybx.*
+*.log
+.env
+.env.*
+config.yaml
+config.local.yaml
+deploy/config.yaml
+
+# Documentation (not needed in production container image)
+docs
+README.md
+MIGRATION.md
+Makefile

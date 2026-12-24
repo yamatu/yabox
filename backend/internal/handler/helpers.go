@@ -1,0 +1,649 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"yabox/internal/config"
+	"yabox/internal/database"
+	"yabox/internal/model"
+	"yabox/internal/nodesvc"
+	"yabox/internal/payment"
+	"yabox/internal/protocol"
+	"yabox/internal/service"
+	"yabox/pkg/resp"
+)
+
+// writeErr converts domain errors (service.AppError, nodesvc errors, payment errors, query errors)
+// into uniform neutral API_SPEC.md JSON error envelopes without leaking internals.
+func writeErr(c *gin.Context, err error) {
+	if err == nil {
+		return
+	}
+	if ae, ok := service.AsAppError(err); ok {
+		if len(ae.Fields) > 0 {
+			resp.ValidationError(c, ae.Message, ae.Fields)
+			return
+		}
+		status := ae.HTTPStatus
+		if status <= 0 {
+			status = http.StatusBadRequest
+		}
+		code := ae.Code
+		if code == "" {
+			code = resp.CodeInvalidInput
+		}
+		resp.Error(c, status, code, ae.Message)
+		return
+	}
+
+	switch {
+	case errors.Is(err, nodesvc.ErrNodeNotFound),
+		errors.Is(err, nodesvc.ErrGroupNotFound),
+		errors.Is(err, nodesvc.ErrRouteNotFound),
+		errors.Is(err, nodesvc.ErrMachineNotFound),
+		errors.Is(err, payment.ErrGatewayNotFound),
+		errors.Is(err, payment.ErrDriverNotFound):
+		resp.NotFound(c, err.Error())
+		return
+
+	case errors.Is(err, nodesvc.ErrGroupInUse):
+		resp.Conflict(c, err.Error())
+		return
+
+	case errors.Is(err, nodesvc.ErrInvalidProtocol),
+		errors.Is(err, nodesvc.ErrInvalidAction),
+		errors.Is(err, payment.ErrInvalidConfig),
+		errors.Is(err, payment.ErrGatewayDisabled),
+		errors.Is(err, database.ErrInvalidFilterJSON),
+		errors.Is(err, database.ErrInvalidFilterField),
+		errors.Is(err, database.ErrInvalidFilterOp),
+		errors.Is(err, database.ErrInvalidFilterValue),
+		errors.Is(err, database.ErrInvalidSortField),
+		errors.Is(err, database.ErrInvalidSortDir):
+		resp.BadRequest(c, resp.CodeInvalidInput, err.Error())
+		return
+	}
+
+	resp.InternalError(c, "Internal server error")
+}
+
+func parseIDParam(c *gin.Context, name string) (int64, bool) {
+	raw := strings.TrimSpace(c.Param(name))
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid "+name)
+		return 0, false
+	}
+	return id, true
+}
+
+func parseUint64Param(c *gin.Context, name string) (uint64, bool) {
+	raw := strings.TrimSpace(c.Param(name))
+	id, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || id == 0 {
+		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid "+name)
+		return 0, false
+	}
+	return id, true
+}
+
+func parsePageArgs(c *gin.Context, defaultPerPage int) (int, int) {
+	if defaultPerPage <= 0 {
+		defaultPerPage = 20
+	}
+	page := 1
+	if raw := strings.TrimSpace(c.Query("page")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			page = n
+		}
+	}
+	perPage := defaultPerPage
+	if raw := strings.TrimSpace(c.Query("per_page")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			perPage = n
+		}
+	}
+	if perPage > 100 {
+		perPage = 100
+	}
+	return page, perPage
+}
+
+func parseOptionalIntQuery(c *gin.Context, key string) (*int, bool) {
+	raw := strings.TrimSpace(c.Query(key))
+	if raw == "" {
+		return nil, true
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid query parameter: "+key)
+		return nil, false
+	}
+	return &v, true
+}
+
+func parseOptionalInt64Query(c *gin.Context, key string) (*int64, bool) {
+	raw := strings.TrimSpace(c.Query(key))
+	if raw == "" {
+		return nil, true
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		resp.BadRequest(c, resp.CodeInvalidInput, "Invalid query parameter: "+key)
+		return nil, false
+	}
+	return &v, true
+}
+
+func parseFlexibleDateUnix(raw string, endOfDay bool) (*int64, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, true
+	}
+	if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		return &n, true
+	}
+	if t, err := time.Parse("2006-01-02", trimmed); err == nil {
+		if endOfDay {
+			t = t.Add(24*time.Hour - time.Second)
+		}
+		u := t.Unix()
+		return &u, true
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		u := t.Unix()
+		return &u, true
+	}
+	return nil, false
+}
+
+func isHTTPSRequest(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	if c.Request.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
+func setSessionCookie(c *gin.Context, cfg *config.Config, token string, expiresAt int64) {
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	name := strings.TrimSpace(cfg.Auth.CookieName)
+	if name == "" {
+		name = "sid"
+	}
+	maxAge := int(expiresAt - time.Now().Unix())
+	if maxAge <= 0 {
+		maxAge = cfg.Auth.AccessTTLSec
+		if maxAge <= 0 {
+			maxAge = 86400
+		}
+	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     name,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   isHTTPSRequest(c),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clearSessionCookie(c *gin.Context, cfg *config.Config) {
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	name := strings.TrimSpace(cfg.Auth.CookieName)
+	if name == "" {
+		name = "sid"
+	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+		HttpOnly: true,
+		Secure:   isHTTPSRequest(c),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func resolveSubscribeURL(ctx context.Context, settings *service.SettingService, cfg *config.Config, c *gin.Context, token string) string {
+	if settings != nil {
+		if u := settings.SubscribeURL(ctx, token); strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+			return u
+		}
+	}
+	subPrefix := "/feed"
+	if cfg != nil && strings.TrimSpace(cfg.Routes.SubPrefix) != "" {
+		subPrefix = strings.TrimRight(cfg.Routes.SubPrefix, "/")
+	}
+	origin := buildRequestOrigin(c)
+	if origin != "" {
+		return origin + subPrefix + "/" + token
+	}
+	return subPrefix + "/" + token
+}
+
+func resolvePanelOrigin(ctx context.Context, settings *service.SettingService, c *gin.Context) string {
+	if settings != nil {
+		if appURL := strings.TrimRight(strings.TrimSpace(settings.GetString(ctx, "app_url", "")), "/"); appURL != "" {
+			return appURL
+		}
+	}
+	return buildRequestOrigin(c)
+}
+
+func emptyStrNil(s string) *string {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return nil
+	}
+	return &t
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func derefInt(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func derefFloat64(p *float64) float64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func int64PtrOrNil(v int64) *int64 {
+	if v == 0 {
+		return nil
+	}
+	return &v
+}
+
+// wirePlanDTO aligns 100% with BOTH frontend PlanDTO / ConsolePlanDTO (`transfer_enable`, `sort`, `active_users_count`)
+// AND API_SPEC.md (`transfer_gb`).
+type wirePlanDTO struct {
+	ID                 int64            `json:"id"`
+	GroupID            int64            `json:"group_id"`
+	Name               string           `json:"name"`
+	Content            *string          `json:"content"`
+	TransferEnable     int64            `json:"transfer_enable"`
+	TransferGB         int64            `json:"transfer_gb"`
+	SpeedLimit         *int             `json:"speed_limit"`
+	DeviceLimit        *int             `json:"device_limit"`
+	CapacityLimit      *int             `json:"capacity_limit"`
+	RemainingCapacity  *int             `json:"remaining_capacity"`
+	ActiveUsersCount   int64            `json:"active_users_count"`
+	UsersCount         int64            `json:"users_count"`
+	SoldOut            bool             `json:"sold_out"`
+	Tags               []string         `json:"tags"`
+	Show               bool             `json:"show"`
+	Sell               bool             `json:"sell"`
+	Renew              bool             `json:"renew"`
+	Sort               int              `json:"sort"`
+	ResetTrafficMethod *int             `json:"reset_traffic_method"`
+	Prices             map[string]int64 `json:"prices"`
+	CreatedAt          int64            `json:"created_at"`
+	UpdatedAt          int64            `json:"updated_at"`
+}
+
+func toWirePlanDTO(p service.PlanDTO, useRawContent bool) wirePlanDTO {
+	contentStr := p.Content
+	if useRawContent {
+		contentStr = p.RawContent
+	}
+	var contentPtr *string
+	if contentStr != "" {
+		c := contentStr
+		contentPtr = &c
+	}
+	tags := p.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	prices := p.Prices
+	if prices == nil {
+		prices = map[string]int64{}
+	}
+	return wirePlanDTO{
+		ID:                 p.ID,
+		GroupID:            derefInt64(p.GroupID),
+		Name:               p.Name,
+		Content:            contentPtr,
+		TransferEnable:     p.TransferGB,
+		TransferGB:         p.TransferGB,
+		SpeedLimit:         p.SpeedLimit,
+		DeviceLimit:        p.DeviceLimit,
+		CapacityLimit:      p.CapacityLimit,
+		RemainingCapacity:  p.RemainingCapacity,
+		ActiveUsersCount:   p.ActiveUsersCount,
+		UsersCount:         p.UsersCount,
+		SoldOut:            p.SoldOut,
+		Tags:               tags,
+		Show:               p.Show,
+		Sell:               p.Sell,
+		Renew:              p.Renew,
+		Sort:               derefInt(p.Sort),
+		ResetTrafficMethod: p.ResetTrafficMethod,
+		Prices:             prices,
+		CreatedAt:          p.CreatedAt,
+		UpdatedAt:          p.UpdatedAt,
+	}
+}
+
+func toWirePlanDTOs(list []service.PlanDTO, useRawContent bool) []wirePlanDTO {
+	out := make([]wirePlanDTO, 0, len(list))
+	for _, p := range list {
+		out = append(out, toWirePlanDTO(p, useRawContent))
+	}
+	return out
+}
+
+// wirePortalGatewayDTO matches frontend PortalGatewayDTO 1:1.
+type wirePortalGatewayDTO struct {
+	ID                 int64   `json:"id"`
+	Name               string  `json:"name"`
+	Driver             string  `json:"driver"`
+	Icon               *string `json:"icon"`
+	HandlingFeeFixed   int64   `json:"handling_fee_fixed"`
+	HandlingFeePercent float64 `json:"handling_fee_percent"`
+}
+
+func toWirePortalGatewayDTO(g payment.GatewayPublicDTO) wirePortalGatewayDTO {
+	return wirePortalGatewayDTO{
+		ID:                 g.ID,
+		Name:               g.Name,
+		Driver:             g.Driver,
+		Icon:               g.Icon,
+		HandlingFeeFixed:   derefInt64(g.HandlingFeeFixed),
+		HandlingFeePercent: derefFloat64(g.HandlingFeePercent),
+	}
+}
+
+// wireConsoleGatewayDTO matches frontend ConsoleGatewayDTO 1:1.
+type wireConsoleGatewayDTO struct {
+	ID                 int64          `json:"id"`
+	UUID               string         `json:"uuid"`
+	Name               string         `json:"name"`
+	Driver             string         `json:"driver"`
+	Icon               *string        `json:"icon"`
+	NotifyDomain       *string        `json:"notify_domain"`
+	NotifyURL          string         `json:"notify_url"`
+	HandlingFeeFixed   int64          `json:"handling_fee_fixed"`
+	HandlingFeePercent float64        `json:"handling_fee_percent"`
+	Enable             bool           `json:"enable"`
+	Sort               int            `json:"sort"`
+	Config             map[string]any `json:"config"`
+	CreatedAt          int64          `json:"created_at"`
+	UpdatedAt          int64          `json:"updated_at"`
+}
+
+func toWireConsoleGatewayDTO(g payment.GatewayAdminDTO) wireConsoleGatewayDTO {
+	cfg := g.Config
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	return wireConsoleGatewayDTO{
+		ID:                 g.ID,
+		UUID:               g.UUID,
+		Name:               g.Name,
+		Driver:             g.Driver,
+		Icon:               g.Icon,
+		NotifyDomain:       g.NotifyDomain,
+		NotifyURL:          g.NotifyURL,
+		HandlingFeeFixed:   derefInt64(g.HandlingFeeFixed),
+		HandlingFeePercent: derefFloat64(g.HandlingFeePercent),
+		Enable:             g.Enable,
+		Sort:               derefInt(g.Sort),
+		Config:             cfg,
+		CreatedAt:          g.CreatedAt,
+		UpdatedAt:          g.UpdatedAt,
+	}
+}
+
+// flexInt64 unmarshals either a JSON number or a numeric JSON string into int64.
+type flexInt64 int64
+
+func (f *flexInt64) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = 0
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		if strings.TrimSpace(s) == "" {
+			*f = 0
+			return nil
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return err
+		}
+		*f = flexInt64(n)
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(data, &n); err != nil {
+		var fl float64
+		if err2 := json.Unmarshal(data, &fl); err2 != nil {
+			return err
+		}
+		n = int64(fl)
+	}
+	*f = flexInt64(n)
+	return nil
+}
+
+// flexString unmarshals either a JSON string or JSON number into a string.
+type flexString string
+
+func (f *flexString) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = ""
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*f = flexString(s)
+		return nil
+	}
+	var num json.Number
+	if err := json.Unmarshal(data, &num); err == nil {
+		*f = flexString(num.String())
+		return nil
+	}
+	*f = flexString(trimmed)
+	return nil
+}
+
+// flexIDSlice unmarshals an array of either integers or strings into []string (for StringIDSlice).
+type flexIDSlice []string
+
+func (f *flexIDSlice) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = nil
+		return nil
+	}
+	var raw []any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		switch v := item.(type) {
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				out = append(out, s)
+			}
+		case float64:
+			out = append(out, strconv.FormatInt(int64(v), 10))
+		case json.Number:
+			out = append(out, v.String())
+		default:
+			if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	*f = out
+	return nil
+}
+
+func parsePlanPriceMap(raw map[string]any) map[string]int64 {
+	out := make(map[string]int64, len(raw))
+	for k, v := range raw {
+		if v == nil {
+			continue
+		}
+		norm := model.NormalizePeriodKey(k)
+		if norm == "" {
+			continue
+		}
+		switch typed := v.(type) {
+		case float64:
+			if typed >= 0 {
+				out[norm] = int64(typed)
+			}
+		case int64:
+			if typed >= 0 {
+				out[norm] = typed
+			}
+		case json.Number:
+			if n, err := typed.Int64(); err == nil && n >= 0 {
+				out[norm] = n
+			}
+		case string:
+			if strings.TrimSpace(typed) != "" {
+				if n, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64); err == nil && n >= 0 {
+					out[norm] = n
+				}
+			}
+		}
+	}
+	return out
+}
+
+func parseRateTimeRangesPayload(raw json.RawMessage) model.RateTimeRanges {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var items []struct {
+		Start      string   `json:"start"`
+		End        string   `json:"end"`
+		Rate       *float64 `json:"rate"`
+		StartTime  string   `json:"start_time"`
+		EndTime    string   `json:"end_time"`
+		Multiplier *float64 `json:"multiplier"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil
+	}
+	out := make(model.RateTimeRanges, 0, len(items))
+	for _, it := range items {
+		start := strings.TrimSpace(it.StartTime)
+		if start == "" {
+			start = strings.TrimSpace(it.Start)
+		}
+		end := strings.TrimSpace(it.EndTime)
+		if end == "" {
+			end = strings.TrimSpace(it.End)
+		}
+		rate := 1.0
+		if it.Multiplier != nil {
+			rate = *it.Multiplier
+		} else if it.Rate != nil {
+			rate = *it.Rate
+		}
+		if start != "" && end != "" {
+			out = append(out, model.RateTimeRange{
+				Start: start,
+				End:   end,
+				Rate:  rate,
+			})
+		}
+	}
+	return out
+}
+
+type wireDynamicRateRule struct {
+	StartTime  string  `json:"start_time"`
+	EndTime    string  `json:"end_time"`
+	Multiplier float64 `json:"multiplier"`
+}
+
+func toWireRateTimeRanges(ranges model.RateTimeRanges) []wireDynamicRateRule {
+	if len(ranges) == 0 {
+		return []wireDynamicRateRule{}
+	}
+	out := make([]wireDynamicRateRule, 0, len(ranges))
+	for _, r := range ranges {
+		out = append(out, wireDynamicRateRule{
+			StartTime:  r.Start,
+			EndTime:    r.End,
+			Multiplier: r.Rate,
+		})
+	}
+	return out
+}
+
+func normalizeBridgeChannelName(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "yabox_edge_http", "native_http":
+		return "native_http"
+	case "yabox_edge_ws", "native_ws":
+		return "native_ws"
+	case "legacy_v1_uniproxy", "legacy_v1_tidalab", "legacy_v1":
+		return "legacy_v1"
+	case "legacy_v2_server", "legacy_v2":
+		return "legacy_v2"
+	case "legacy_ws":
+		return "legacy_ws"
+	default:
+		return "idle"
+	}
+}
+
+func mapProtocolFilter(p string) string {
+	return protocol.NormalizeProtocol(p)
+}

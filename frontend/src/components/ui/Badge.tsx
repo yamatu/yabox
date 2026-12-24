@@ -1,0 +1,52 @@
+import type { HTMLAttributes } from 'react';
+import { cn } from '@/lib/cn';
+
+export type BadgeVariant = 'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info';
+
+export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
+  variant?: BadgeVariant;
+  size?: 'sm' | 'md';
+  dot?: boolean;
+}
+
+const VARIANT_CLASSES: Record<BadgeVariant, string> = {
+  neutral: 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] border-transparent',
+  primary: 'bg-[var(--accent-soft)] text-[var(--accent-primary)] border-transparent',
+  success: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-transparent',
+  warning: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-transparent',
+  danger: 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-transparent',
+  info: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-transparent',
+};
+
+const DOT_CLASSES: Record<BadgeVariant, string> = {
+  neutral: 'bg-[var(--ink-muted)]',
+  primary: 'bg-[var(--accent-primary)]',
+  success: 'bg-emerald-500',
+  warning: 'bg-amber-500',
+  danger: 'bg-rose-500',
+  info: 'bg-sky-500',
+};
+
+export function Badge({
+  variant = 'neutral',
+  size = 'md',
+  dot = false,
+  className,
+  children,
+  ...props
+}: BadgeProps) {
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full border font-medium whitespace-nowrap tabular-nums',
+        size === 'sm' ? 'px-2 py-0.5 text-[11px] leading-4' : 'px-2.5 py-0.5 text-xs leading-4',
+        VARIANT_CLASSES[variant],
+        className,
+      )}
+      {...props}
+    >
+      {dot ? <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', DOT_CLASSES[variant])} /> : null}
+      {children}
+    </span>
+  );
+}
