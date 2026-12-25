@@ -34,6 +34,8 @@ func main() {
 		err = runImport(args)
 	case "admin":
 		err = runAdmin(args)
+	case "release":
+		err = runRelease(args)
 	case "node-config":
 		err = runNodeConfig(args)
 	case "version", "-v", "--version":
@@ -65,6 +67,8 @@ func printUsage() {
 Commands:
   serve         Start the HTTP, WebSocket, worker pool, and cron scheduler server
   admin         Manage administrator accounts (create | reset-password | show-path)
+  release       Publish client releases and configure remote config.json
+                (publish | set-config | list)
   migrate       Inspect, upgrade, repair, or import Xboard/V2Board databases
                 (check | upgrade | import | fix-email | fix-reset)
   export        Export a portable .jsonl.gz snapshot archive
