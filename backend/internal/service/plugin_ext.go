@@ -77,7 +77,7 @@ func NewPluginExtService(db *gorm.DB, cacheStore cache.Store, payReg *payment.Re
 		docs       string
 	}{
 		{"alipay_f2f", "AlipayF2F", "Alipay Face-to-Face QR code checkout with RSA2 signatures.", "Configure App ID, RSA2 private key (PKCS#1/PKCS#8 PEM or raw base64), and Alipay public key."},
-		{"epay", "EPay", "EPay MD5 redirect checkout gateway.", "Configure Gateway URL, Merchant PID, and MD5 Key."},
+		{"epay", "EPay", "EPay V1 (MD5) & V2 (SHA256WithRSA) checkout gateway.", "Configure Gateway URL, Merchant PID, and either V1 MD5 Key or V2 RSA Merchant Private Key + Platform Public Key."},
 		{"mgate", "MGate", "MGate MD5 checkout gateway.", "Configure MGate API URL, App ID, and App Secret."},
 		{"btcpay", "BTCPay", "BTCPay Server Greenfield invoices with InvoiceSettled webhook verification.", "Configure Server URL, Store ID, API Key, and Webhook Secret."},
 		{"coinbase", "Coinbase", "Coinbase Commerce charges with charge:confirmed webhook verification.", "Configure API Key and Webhook Shared Secret."},

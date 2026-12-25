@@ -662,6 +662,7 @@ func (h *ConsoleSystemHandler) SaveSubTemplate(c *gin.Context) {
 func (h *ConsoleSystemHandler) ListGateways(c *gin.Context) {
 	ctx := c.Request.Context()
 	baseURL := resolvePanelOrigin(ctx, h.services.Setting, c)
+	forceHTTPS := h.services.Setting.GetBool(ctx, "force_https", false)
 	items, err := h.services.Payment.ListAdmin(ctx, baseURL, h.cfg.Routes.HookPrefix)
 	if err != nil {
 		writeErr(c, err)
@@ -669,6 +670,9 @@ func (h *ConsoleSystemHandler) ListGateways(c *gin.Context) {
 	}
 	out := make([]wireConsoleGatewayDTO, 0, len(items))
 	for _, g := range items {
+		if forceHTTPS {
+			g.NotifyURL = service.UpgradeURLToHTTPS(g.NotifyURL)
+		}
 		out = append(out, toWireConsoleGatewayDTO(g))
 	}
 	resp.OK(c, out)
@@ -693,21 +697,27 @@ func (h *ConsoleSystemHandler) GetGatewayDriverSchema(c *gin.Context) {
 	schema := drv.ConfigSchema()
 	out := make([]gin.H, 0, len(schema))
 	for _, f := range schema {
-		fieldType := f.Type
-		if fieldType == "secret" {
-			fieldType = "password"
-		}
 		entry := gin.H{
 			"key":         f.Key,
 			"label":       f.Label,
-			"type":        fieldType,
+			"type":        f.Type,
 			"description": f.Description,
 			"required":    f.Required,
+		}
+		if f.Placeholder != "" {
+			entry["placeholder"] = f.Placeholder
+		}
+		if f.Default != "" {
+			entry["default"] = f.Default
 		}
 		if len(f.Options) > 0 {
 			opts := make([]gin.H, 0, len(f.Options))
 			for _, o := range f.Options {
-				opts = append(opts, gin.H{"label": o, "value": o})
+				label := o.Label
+				if label == "" {
+					label = o.Value
+				}
+				opts = append(opts, gin.H{"label": label, "value": o.Value})
 			}
 			entry["options"] = opts
 		}
@@ -732,6 +742,10 @@ func (h *ConsoleSystemHandler) CreateGateway(c *gin.Context) {
 		return
 	}
 	baseURL := resolvePanelOrigin(ctx, h.services.Setting, c)
+	notifyURL := payment.BuildNotifyURL(p, baseURL, h.cfg.Routes.HookPrefix)
+	if h.services.Setting.GetBool(ctx, "force_https", false) {
+		notifyURL = service.UpgradeURLToHTTPS(notifyURL)
+	}
 	resp.OK(c, toWireConsoleGatewayDTO(payment.GatewayAdminDTO{
 		ID:                 p.ID,
 		UUID:               p.UUID,
@@ -740,7 +754,7 @@ func (h *ConsoleSystemHandler) CreateGateway(c *gin.Context) {
 		Icon:               p.Icon,
 		Config:             map[string]any(p.Config),
 		NotifyDomain:       p.NotifyDomain,
-		NotifyURL:          payment.BuildNotifyURL(p, baseURL, h.cfg.Routes.HookPrefix),
+		NotifyURL:          notifyURL,
 		HandlingFeeFixed:   p.HandlingFeeFixed,
 		HandlingFeePercent: p.HandlingFeePercent,
 		Enable:             p.Enable,
@@ -787,6 +801,10 @@ func (h *ConsoleSystemHandler) PutGatewayOrReorder(c *gin.Context) {
 		return
 	}
 	baseURL := resolvePanelOrigin(ctx, h.services.Setting, c)
+	notifyURL := payment.BuildNotifyURL(p, baseURL, h.cfg.Routes.HookPrefix)
+	if h.services.Setting.GetBool(ctx, "force_https", false) {
+		notifyURL = service.UpgradeURLToHTTPS(notifyURL)
+	}
 	resp.OK(c, toWireConsoleGatewayDTO(payment.GatewayAdminDTO{
 		ID:                 p.ID,
 		UUID:               p.UUID,
@@ -795,7 +813,7 @@ func (h *ConsoleSystemHandler) PutGatewayOrReorder(c *gin.Context) {
 		Icon:               p.Icon,
 		Config:             map[string]any(p.Config),
 		NotifyDomain:       p.NotifyDomain,
-		NotifyURL:          payment.BuildNotifyURL(p, baseURL, h.cfg.Routes.HookPrefix),
+		NotifyURL:          notifyURL,
 		HandlingFeeFixed:   p.HandlingFeeFixed,
 		HandlingFeePercent: p.HandlingFeePercent,
 		Enable:             p.Enable,
@@ -971,7 +989,11 @@ func formatExtensionSchema(fields []payment.ConfigField) []gin.H {
 		if len(f.Options) > 0 {
 			opts := make([]gin.H, 0, len(f.Options))
 			for _, o := range f.Options {
-				opts = append(opts, gin.H{"label": o, "value": o})
+				label := o.Label
+				if label == "" {
+					label = o.Value
+				}
+				opts = append(opts, gin.H{"label": label, "value": o.Value})
 			}
 			entry["options"] = opts
 		}

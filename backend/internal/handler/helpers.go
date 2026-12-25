@@ -324,6 +324,9 @@ func resolveSubscribeURL(ctx context.Context, settings *service.SettingService, 
 		subPrefix = strings.TrimRight(cfg.Routes.SubPrefix, "/")
 	}
 	origin := buildRequestOrigin(c)
+	if settings != nil && settings.GetBool(ctx, "force_https", false) {
+		origin = strings.TrimRight(service.UpgradeURLToHTTPS(origin), "/")
+	}
 	if origin != "" {
 		return origin + subPrefix + "/" + token
 	}
@@ -331,12 +334,18 @@ func resolveSubscribeURL(ctx context.Context, settings *service.SettingService, 
 }
 
 func resolvePanelOrigin(ctx context.Context, settings *service.SettingService, c *gin.Context) string {
+	forceHTTPS := settings != nil && settings.GetBool(ctx, "force_https", false)
+	origin := ""
 	if settings != nil {
-		if appURL := strings.TrimRight(strings.TrimSpace(settings.GetString(ctx, "app_url", "")), "/"); appURL != "" {
-			return appURL
-		}
+		origin = strings.TrimRight(strings.TrimSpace(settings.GetString(ctx, "app_url", "")), "/")
 	}
-	return buildRequestOrigin(c)
+	if origin == "" {
+		origin = buildRequestOrigin(c)
+	}
+	if forceHTTPS {
+		origin = strings.TrimRight(service.UpgradeURLToHTTPS(origin), "/")
+	}
+	return origin
 }
 
 func firstCSVToken(raw string) string {

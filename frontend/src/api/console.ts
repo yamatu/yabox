@@ -292,6 +292,8 @@ export function getGatewayDrivers(): Promise<string[]> {
   return apiGet<string[]>(cPath('/gateways/drivers'));
 }
 
+export type { GatewayDriverFieldSchema };
+
 export function getGatewayDriverSchema(driver: string): Promise<GatewayDriverFieldSchema[]> {
   return apiGet<GatewayDriverFieldSchema[]>(
     cPath(`/gateways/drivers/${encodeURIComponent(driver)}/schema`),

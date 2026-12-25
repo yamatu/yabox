@@ -772,16 +772,22 @@ const zhCN = {
   'gateways.emptyDesc': '添加支付接口后即可在前台结账页向用户展示收款渠道',
   'gateways.guide.title': '异步回调地址配置说明',
   'gateways.guide.step1': '新增并填写对应支付驱动的商户参数与密钥',
-  'gateways.guide.step2': '复制下方自动生成的异步回调地址 (Webhook) 粘贴至支付平台后台',
-  'gateways.guide.portNote': '端口自动保留：回调地址基于「站点主地址」生成，非标准端口（如 :7001）会自动完整保留；若使用独立域名接收通知，可填写下方「自定义回调域名」。',
+  'gateways.guide.step2': '静态回调驱动（如 BTCPay / Coinbase）需复制异步回调地址填入平台后台；易支付等驱动下单时自动携带 notify_url，通常无需手工配置',
+  'gateways.guide.portNote': '端口自动保留：回调地址基于「系统设置 -> 站点主地址」生成，非标准端口（如 :7001）会自动完整保留；请确保站点主地址或下方「自定义回调域名」公网可达。',
   'gateways.modal.webhookBoxTitle': '当前异步回调地址 (Webhook)',
   'gateways.modal.webhookBoxHint': '请将此地址原样填入支付渠道的异步通知 / Webhook 配置中（非标准端口如 :7001 已自动保留）',
+  'gateways.modal.webhookBoxHintEpay': '易支付下单时会自动携带此异步回调地址（notify_url），通常无需在商户后台手工配置；如平台需要登记回调白名单可直接复制（非标准端口已自动保留）。',
   'gateways.modal.notifyDomainHint': '留空时自动沿用「站点主地址」（含自定义端口）；填写时请勿以 / 结尾',
   'gateways.modal.feePreview': '手续费试算：用户支付 100.00 {currency} 订单时，额外计收约 {fee} {currency}',
   'gateways.modal.requiredFieldsBadge': '{count} 项必填',
+  'gateways.epay.tipNotify': '易支付下单时会自动携带本系统的异步回调地址（notify_url），通常无需在易支付商户后台手工配置固定回调地址；但请确保「系统设置 -> 站点主地址」或「独立回调域名」公网可达且带正确端口（如 https://portal.example.com:7001）。',
+  'gateways.epay.tipVersion': '支持易支付 V2（SHA256WithRSA，填写商户私钥与平台公钥，支持直接粘贴商户后台生成的裸 Base64 或完整 PEM）和 V1（MD5，填写商户密钥）。',
+  'gateways.epay.autoCredentialsHint': '自动识别模式：V1 MD5 填商户密钥；V2 RSA / 大力支付填商户私钥 + 平台公钥。',
   'gateways.err.nameRequired': '请填写前台显示名称',
   'gateways.err.driverRequired': '请选择支付驱动',
   'gateways.err.fieldRequired': '请填写「{field}」',
+  'gateways.err.epayCredentialRequired': '请填写 V1 商户密钥，或填写完整的 V2 商户私钥与平台公钥',
+  'gateways.err.epayV2PairRequired': '使用 V2 RSA 接口时需同时填写商户私钥与平台公钥',
   'gateways.col.id': '编号',
   'gateways.col.enabled': '启用',
   'gateways.col.name': '显示名称',
@@ -828,14 +834,33 @@ const zhCN = {
   'gateways.field.alipay_public_key.desc': '用于校验异步通知签名，支持 PEM 或原始 Base64',
   'gateways.field.product_name.label': '订单标题前缀（可选）',
   'gateways.field.product_name.desc': '自定义账单商品标题，留空则使用默认订单号',
-  'gateways.field.url.label': '网关接口地址',
-  'gateways.field.url.desc': '易支付网关根地址（例如 https://pay.example.com）',
-  'gateways.field.pid.label': '商户 PID',
-  'gateways.field.pid.desc': '商户唯一编号',
-  'gateways.field.key.label': '商户密钥 (MD5)',
-  'gateways.field.key.desc': '用于请求与回调签名的 MD5 密钥',
-  'gateways.field.type.label': '指定支付渠道（可选）',
-  'gateways.field.type.desc': '可选值如 alipay、wxpay、qqpay，留空由收银台选择',
+  'gateways.field.url.label': '网关地址',
+  'gateways.field.url.placeholder': 'https://pay.example.com',
+  'gateways.field.url.desc': '易支付网关根地址（例如 https://pay.example.com，无需包含 /submit.php 或 /api/pay/submit）',
+  'gateways.field.pid.label': '商户 ID (PID)',
+  'gateways.field.pid.placeholder': '例如：1001',
+  'gateways.field.pid.desc': '易支付商户后台分配的商户 ID',
+  'gateways.field.api_version.label': '接口版本',
+  'gateways.field.api_version.desc': '自动识别在配置 RSA 密钥时优先使用 V2，仅填 MD5 密钥时兼容 V1',
+  'gateways.field.api_version.opt.auto': '自动识别（推荐：有 RSA 密钥走 V2，否则走 V1）',
+  'gateways.field.api_version.opt.v2': 'V2 接口（SHA256WithRSA 非对称签名）',
+  'gateways.field.api_version.opt.v1': 'V1 接口（传统 MD5 签名）',
+  'gateways.field.api_mode.label': '下单模式',
+  'gateways.field.api_mode.desc': '页面跳转适合通用收银台；API 模式由服务端下单并返回跳转链接或二维码',
+  'gateways.field.api_mode.opt.submit': '页面跳转下单（submit，推荐）',
+  'gateways.field.api_mode.opt.api': 'API 接口下单（api / mapi）',
+  'gateways.field.key.label': 'V1 商户密钥 (MD5)',
+  'gateways.field.key.placeholder': '输入 V1 接口 MD5 商户密钥',
+  'gateways.field.key.desc': 'V1 接口使用：用于请求与异步回调的 MD5 签名校验',
+  'gateways.field.merchant_private_key.label': 'V2 商户私钥 (RSA)',
+  'gateways.field.merchant_private_key.placeholder': '粘贴商户私钥（支持裸 Base64 或 -----BEGIN PRIVATE KEY----- 完整 PEM）',
+  'gateways.field.merchant_private_key.desc': 'V2 接口使用：用于对下单与查单请求进行 SHA256WithRSA 签名，支持裸 Base64 或 PKCS#1 / PKCS#8 PEM',
+  'gateways.field.platform_public_key.label': 'V2 平台公钥 (RSA)',
+  'gateways.field.platform_public_key.placeholder': '粘贴平台公钥（支持裸 Base64 或 -----BEGIN PUBLIC KEY----- 完整 PEM）',
+  'gateways.field.platform_public_key.desc': 'V2 接口使用：用于校验网关响应与异步回调签名，支持裸 Base64 或 X.509 PEM',
+  'gateways.field.type.label': '支付方式（可选）',
+  'gateways.field.type.placeholder': '留空跳转收银台，或填 alipay / wxpay',
+  'gateways.field.type.desc': '留空由收银台选择；直连渠道可填 alipay、wxpay、qqpay 等（API 下单模式通常需指定）',
   'gateways.field.mgate_url.label': 'MGate 接口地址',
   'gateways.field.mgate_url.desc': 'MGate API 根地址',
   'gateways.field.mgate_app_id.label': 'MGate App ID',
@@ -917,8 +942,8 @@ const zhCN = {
   'ext.builtin.alipay_f2f.desc': '支持 RSA2 签名与扫码收款的支付宝当面付原生驱动。',
   'ext.builtin.alipay_f2f.docs': '在「支付接口」中配置应用 App ID、RSA2 应用私钥（支持 PKCS#1/PKCS#8 PEM 或原始 Base64）及支付宝公钥即可启用。',
   'ext.builtin.epay.name': '易支付 (EPay)',
-  'ext.builtin.epay.desc': '兼容标准易支付 MD5 签名与页面跳转收款的支付驱动。',
-  'ext.builtin.epay.docs': '在「支付接口」中配置网关地址、商户 PID 与 MD5 密钥。',
+  'ext.builtin.epay.desc': '完整支持易支付 V2 (SHA256WithRSA) 与 V1 (MD5) 签名、页面跳转及 API 下单的支付驱动。',
+  'ext.builtin.epay.docs': '在「支付接口」中配置网关地址与商户 ID；V2 接口填写 RSA 商户私钥与平台公钥，V1 接口填写 MD5 商户密钥。',
   'ext.builtin.mgate.name': 'MGate 聚合支付',
   'ext.builtin.mgate.desc': '支持 MGate 协议的 MD5 签名聚合支付驱动。',
   'ext.builtin.mgate.docs': '在「支付接口」中填写 MGate API 地址、App ID 与 App Secret。',
@@ -1857,16 +1882,22 @@ const enUS: Record<InfraTranslationKey, string> = {
   'gateways.emptyDesc': 'Add a payment gateway to enable checkout methods for subscribers',
   'gateways.guide.title': 'Webhook Callback Setup Guide',
   'gateways.guide.step1': 'Create a gateway and enter your provider credentials',
-  'gateways.guide.step2': 'Copy the generated Webhook Notify URL below into your payment provider dashboard',
-  'gateways.guide.portNote': 'Custom port preservation: webhook URLs inherit Primary Site URL including custom ports (e.g. :7001); set Custom Notify Domain if callbacks arrive via a dedicated reverse proxy.',
+  'gateways.guide.step2': 'Static-webhook drivers (BTCPay / Coinbase) require pasting the callback URL below into the provider dashboard; EPay sends notify_url automatically per order',
+  'gateways.guide.portNote': 'Custom port preservation: webhook URLs inherit Primary Site URL including custom ports (e.g. :7001); ensure Primary Site URL or Custom Notify Domain is publicly reachable.',
   'gateways.modal.webhookBoxTitle': 'Active Webhook Notify URL',
   'gateways.modal.webhookBoxHint': 'Paste this exact URL into your payment provider webhook settings (custom ports like :7001 are preserved automatically)',
+  'gateways.modal.webhookBoxHintEpay': 'EPay automatically includes this notify_url on every order, so manual configuration in the merchant dashboard is usually unnecessary (custom ports like :7001 are preserved automatically).',
   'gateways.modal.notifyDomainHint': 'Leave blank to inherit Primary Site URL (with custom port); no trailing slash',
   'gateways.modal.feePreview': 'Fee example: on a 100.00 {currency} order, customer pays ~{fee} {currency} in handling fees',
   'gateways.modal.requiredFieldsBadge': '{count} required',
+  'gateways.epay.tipNotify': 'EPay automatically sends this system\'s notify_url with each order, so you normally do not need to configure a static callback URL in your EPay dashboard. Ensure "System Settings -> Primary Site URL" or "Custom Notify Domain" is publicly reachable with the correct port (e.g. https://portal.example.com:7001).',
+  'gateways.epay.tipVersion': 'Supports both EPay V2 (SHA256WithRSA using Merchant Private Key + Platform Public Key, accepting raw Base64 or PEM) and V1 (MD5 using Merchant Key).',
+  'gateways.epay.autoCredentialsHint': 'Auto mode: enter Merchant Key for V1 (MD5), or Merchant Private Key + Platform Public Key for V2 (RSA).',
   'gateways.err.nameRequired': 'Display name is required',
   'gateways.err.driverRequired': 'Select a payment driver',
   'gateways.err.fieldRequired': '"{field}" is required',
+  'gateways.err.epayCredentialRequired': 'Provide either V1 MD5 Merchant Key or both V2 RSA keys',
+  'gateways.err.epayV2PairRequired': 'Both Merchant Private Key and Platform Public Key are required for V2 RSA',
   'gateways.col.id': 'ID',
   'gateways.col.enabled': 'Enabled',
   'gateways.col.name': 'Display Name',
@@ -1913,13 +1944,32 @@ const enUS: Record<InfraTranslationKey, string> = {
   'gateways.field.product_name.label': 'Order Subject Prefix',
   'gateways.field.product_name.desc': 'Optional custom order subject',
   'gateways.field.url.label': 'Gateway URL',
-  'gateways.field.url.desc': 'Base EPay gateway URL (e.g. https://pay.example.com)',
-  'gateways.field.pid.label': 'Merchant PID',
-  'gateways.field.pid.desc': 'Merchant ID',
-  'gateways.field.key.label': 'Merchant Key',
-  'gateways.field.key.desc': 'MD5 signing key',
-  'gateways.field.type.label': 'Payment Channel',
-  'gateways.field.type.desc': 'Optional channel (e.g. alipay, wxpay, qqpay)',
+  'gateways.field.url.placeholder': 'https://pay.example.com',
+  'gateways.field.url.desc': 'Base EPay gateway URL (e.g. https://pay.example.com, without /submit.php or /api/pay/submit)',
+  'gateways.field.pid.label': 'Merchant ID (PID)',
+  'gateways.field.pid.placeholder': 'e.g. 1001',
+  'gateways.field.pid.desc': 'Merchant ID assigned by your EPay provider',
+  'gateways.field.api_version.label': 'API Version',
+  'gateways.field.api_version.desc': 'Auto uses V2 RSA when RSA keys are configured, otherwise falls back to V1 MD5',
+  'gateways.field.api_version.opt.auto': 'Auto Detect (Recommended: V2 RSA if keys set, else V1 MD5)',
+  'gateways.field.api_version.opt.v2': 'V2 API (SHA256WithRSA)',
+  'gateways.field.api_version.opt.v1': 'V1 Legacy API (MD5)',
+  'gateways.field.api_mode.label': 'Checkout Mode',
+  'gateways.field.api_mode.desc': 'Redirect opens the hosted cashier; API creates the order server-side and returns a pay link or QR code',
+  'gateways.field.api_mode.opt.submit': 'Page Redirect (submit, Recommended)',
+  'gateways.field.api_mode.opt.api': 'Server API (api / mapi)',
+  'gateways.field.key.label': 'V1 Merchant Key (MD5)',
+  'gateways.field.key.placeholder': 'Enter V1 MD5 merchant secret',
+  'gateways.field.key.desc': 'Used by V1 API for MD5 request signing and callback verification',
+  'gateways.field.merchant_private_key.label': 'V2 Merchant Private Key (RSA)',
+  'gateways.field.merchant_private_key.placeholder': 'Paste raw Base64 or -----BEGIN PRIVATE KEY----- PEM',
+  'gateways.field.merchant_private_key.desc': 'Used by V2 API to sign outgoing requests with SHA256WithRSA (raw Base64 or PKCS#1 / PKCS#8 PEM)',
+  'gateways.field.platform_public_key.label': 'V2 Platform Public Key (RSA)',
+  'gateways.field.platform_public_key.placeholder': 'Paste raw Base64 or -----BEGIN PUBLIC KEY----- PEM',
+  'gateways.field.platform_public_key.desc': 'Used by V2 API to verify responses and async callbacks (raw Base64 or X.509 PEM)',
+  'gateways.field.type.label': 'Payment Channel (Optional)',
+  'gateways.field.type.placeholder': 'Leave blank for cashier, or alipay / wxpay',
+  'gateways.field.type.desc': 'Leave blank for hosted cashier, or specify alipay, wxpay, qqpay (typically required in API mode)',
   'gateways.field.mgate_url.label': 'API URL',
   'gateways.field.mgate_url.desc': 'MGate API base URL',
   'gateways.field.mgate_app_id.label': 'App ID',
@@ -1998,8 +2048,8 @@ const enUS: Record<InfraTranslationKey, string> = {
   'ext.builtin.alipay_f2f.desc': 'Alipay Face-to-Face QR code checkout with RSA2 signatures.',
   'ext.builtin.alipay_f2f.docs': 'Configure App ID, RSA2 private key (PKCS#1/PKCS#8 PEM or raw base64), and Alipay public key under Payment Gateways.',
   'ext.builtin.epay.name': 'EPay',
-  'ext.builtin.epay.desc': 'EPay MD5 redirect checkout gateway.',
-  'ext.builtin.epay.docs': 'Configure Gateway URL, Merchant PID, and MD5 Key under Payment Gateways.',
+  'ext.builtin.epay.desc': 'EPay gateway supporting both V2 (SHA256WithRSA) and V1 (MD5) with redirect and API modes.',
+  'ext.builtin.epay.docs': 'Configure Gateway URL and Merchant ID under Payment Gateways; provide RSA keys for V2 or MD5 key for V1.',
   'ext.builtin.mgate.name': 'MGate',
   'ext.builtin.mgate.desc': 'MGate MD5 checkout gateway.',
   'ext.builtin.mgate.docs': 'Configure MGate API URL, App ID, and App Secret under Payment Gateways.',
@@ -2253,8 +2303,37 @@ export function getMailThemeLabel(t: InfraTranslateFn, theme: string): string {
   return theme;
 }
 
+const CANONICAL_GATEWAY_DRIVERS: Record<string, string> = {
+  alipayf2f: 'AlipayF2F',
+  epay: 'EPay',
+  mgate: 'MGate',
+  btcpay: 'BTCPay',
+  coinbase: 'Coinbase',
+  coinpayments: 'CoinPayments',
+};
+
+function driverLookupKey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+export function normalizeGatewayDriver(driver: string, knownDrivers?: string[]): string {
+  const trimmed = driver.trim();
+  if (!trimmed) return '';
+  if (knownDrivers?.length) {
+    const exact = knownDrivers.find((d) => d === trimmed);
+    if (exact) return exact;
+    const lower = trimmed.toLowerCase();
+    const ci = knownDrivers.find((d) => d.toLowerCase() === lower);
+    if (ci) return ci;
+    const compact = driverLookupKey(trimmed);
+    const fuzzy = knownDrivers.find((d) => driverLookupKey(d) === compact);
+    if (fuzzy) return fuzzy;
+  }
+  return CANONICAL_GATEWAY_DRIVERS[driverLookupKey(trimmed)] ?? trimmed;
+}
+
 export function getGatewayDriverLabel(t: InfraTranslateFn, driver: string): string {
-  switch (driver) {
+  switch (normalizeGatewayDriver(driver)) {
     case 'AlipayF2F':
       return t('gateways.driver.AlipayF2F');
     case 'EPay':
@@ -2274,7 +2353,11 @@ export function getGatewayDriverLabel(t: InfraTranslateFn, driver: string): stri
 
 const GATEWAY_FIELD_MAP: Record<
   string,
-  { label: InfraTranslationKey; desc: InfraTranslationKey }
+  {
+    label: InfraTranslationKey;
+    desc: InfraTranslationKey;
+    placeholder?: InfraTranslationKey;
+  }
 > = {
   app_id: { label: 'gateways.field.app_id.label', desc: 'gateways.field.app_id.desc' },
   private_key: { label: 'gateways.field.private_key.label', desc: 'gateways.field.private_key.desc' },
@@ -2286,10 +2369,44 @@ const GATEWAY_FIELD_MAP: Record<
     label: 'gateways.field.product_name.label',
     desc: 'gateways.field.product_name.desc',
   },
-  url: { label: 'gateways.field.url.label', desc: 'gateways.field.url.desc' },
-  pid: { label: 'gateways.field.pid.label', desc: 'gateways.field.pid.desc' },
-  key: { label: 'gateways.field.key.label', desc: 'gateways.field.key.desc' },
-  type: { label: 'gateways.field.type.label', desc: 'gateways.field.type.desc' },
+  url: {
+    label: 'gateways.field.url.label',
+    desc: 'gateways.field.url.desc',
+    placeholder: 'gateways.field.url.placeholder',
+  },
+  pid: {
+    label: 'gateways.field.pid.label',
+    desc: 'gateways.field.pid.desc',
+    placeholder: 'gateways.field.pid.placeholder',
+  },
+  api_version: {
+    label: 'gateways.field.api_version.label',
+    desc: 'gateways.field.api_version.desc',
+  },
+  api_mode: {
+    label: 'gateways.field.api_mode.label',
+    desc: 'gateways.field.api_mode.desc',
+  },
+  key: {
+    label: 'gateways.field.key.label',
+    desc: 'gateways.field.key.desc',
+    placeholder: 'gateways.field.key.placeholder',
+  },
+  merchant_private_key: {
+    label: 'gateways.field.merchant_private_key.label',
+    desc: 'gateways.field.merchant_private_key.desc',
+    placeholder: 'gateways.field.merchant_private_key.placeholder',
+  },
+  platform_public_key: {
+    label: 'gateways.field.platform_public_key.label',
+    desc: 'gateways.field.platform_public_key.desc',
+    placeholder: 'gateways.field.platform_public_key.placeholder',
+  },
+  type: {
+    label: 'gateways.field.type.label',
+    desc: 'gateways.field.type.desc',
+    placeholder: 'gateways.field.type.placeholder',
+  },
   mgate_url: { label: 'gateways.field.mgate_url.label', desc: 'gateways.field.mgate_url.desc' },
   mgate_app_id: {
     label: 'gateways.field.mgate_app_id.label',
@@ -2358,20 +2475,52 @@ const GATEWAY_FIELD_MAP: Record<
   },
 };
 
+const GATEWAY_FIELD_OPTION_MAP: Record<string, Record<string, InfraTranslationKey>> = {
+  api_version: {
+    auto: 'gateways.field.api_version.opt.auto',
+    v2: 'gateways.field.api_version.opt.v2',
+    v1: 'gateways.field.api_version.opt.v1',
+  },
+  api_mode: {
+    submit: 'gateways.field.api_mode.opt.submit',
+    api: 'gateways.field.api_mode.opt.api',
+  },
+};
+
 export function getSchemaFieldCopy(
   t: InfraTranslateFn,
   key: string,
   fallbackLabel: string,
   fallbackDesc?: string,
-): { label: string; description?: string } {
+  fallbackPlaceholder?: string,
+): { label: string; description?: string; placeholder?: string } {
   const mapped = GATEWAY_FIELD_MAP[key];
   if (!mapped) {
-    return { label: fallbackLabel, description: fallbackDesc };
+    return {
+      label: fallbackLabel,
+      description: fallbackDesc,
+      placeholder: fallbackPlaceholder,
+    };
   }
   return {
     label: t(mapped.label),
-    description: fallbackDesc !== undefined ? t(mapped.desc) : t(mapped.desc),
+    description: t(mapped.desc),
+    placeholder: mapped.placeholder ? t(mapped.placeholder) : fallbackPlaceholder,
   };
+}
+
+export function getSchemaFieldOptionLabel(
+  t: InfraTranslateFn,
+  fieldKey: string,
+  optionValue: string,
+  fallbackLabel?: string,
+): string {
+  const optMap = GATEWAY_FIELD_OPTION_MAP[fieldKey];
+  const key = optMap?.[optionValue.trim().toLowerCase()];
+  if (key) {
+    return t(key);
+  }
+  return fallbackLabel || optionValue;
 }
 
 export function getExtensionTypeLabel(t: InfraTranslateFn, typeKey: string, fallback?: string): string {

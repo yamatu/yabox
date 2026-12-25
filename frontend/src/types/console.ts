@@ -174,11 +174,21 @@ export interface SubscribeTemplateDTO {
 export interface GatewayDriverFieldSchema {
   key: string;
   label: string;
-  type: 'input' | 'textarea' | 'select' | 'number' | 'switch' | 'password';
+  type:
+    | 'text'
+    | 'input'
+    | 'secret'
+    | 'password'
+    | 'textarea'
+    | 'select'
+    | 'number'
+    | 'checkbox'
+    | 'switch';
   description?: string;
   required?: boolean;
   placeholder?: string;
-  options?: Array<{ label: string; value: string }>;
+  default?: string;
+  options?: Array<{ value: string; label: string }>;
 }
 
 export interface ConsoleGatewayDTO {

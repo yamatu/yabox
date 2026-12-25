@@ -450,14 +450,24 @@ func (s *OrderService) Checkout(ctx context.Context, userID int64, tradeNo strin
 	}
 
 	baseNotify := ""
+	forceHTTPS := false
+	portalPrefix := ""
 	if s.settings != nil {
 		baseNotify = strings.TrimRight(strings.TrimSpace(s.settings.GetString(ctx, "app_url", "")), "/")
+		forceHTTPS = s.settings.GetBool(ctx, "force_https", false)
+		portalPrefix = s.settings.PortalPrefix()
 	}
 	if baseNotify == "" {
 		baseNotify = strings.TrimRight(strings.TrimSpace(notifyBaseURL), "/")
 	}
+	if forceHTTPS {
+		baseNotify = strings.TrimRight(UpgradeURLToHTTPS(baseNotify), "/")
+	}
 	notifyURL := payment.BuildNotifyURL(gw, baseNotify, hookPrefix)
-	returnURL = sanitizeCheckoutReturnURL(returnURL, baseNotify, order.TradeNo)
+	if forceHTTPS {
+		notifyURL = UpgradeURLToHTTPS(notifyURL)
+	}
+	returnURL = sanitizeCheckoutReturnURL(returnURL, baseNotify, portalPrefix, order.TradeNo)
 
 	payRes, err := driver.Pay(ctx, map[string]any(gw.Config), payment.PayOrder{
 		TradeNo:     order.TradeNo,
@@ -1344,9 +1354,13 @@ func ptrInt64Val(p *int64) int64 {
 }
 
 // sanitizeCheckoutReturnURL prevents Open Redirect / javascript: injection in gateway return_url.
-// Allows safe single-slash local paths or HTTP(S) URLs matching baseNotify's origin.
-func sanitizeCheckoutReturnURL(raw, baseNotify, tradeNo string) string {
-	fallback := strings.TrimRight(baseNotify, "/") + "/orders/" + tradeNo
+// Allows safe single-slash local paths or HTTP(S) URLs matching baseNotify's origin, and honors routes.portal_prefix.
+func sanitizeCheckoutReturnURL(raw, baseNotify, portalPrefix, tradeNo string) string {
+	prefix := strings.TrimRight(strings.TrimSpace(portalPrefix), "/")
+	if prefix != "" && !strings.HasPrefix(prefix, "/") {
+		prefix = "/" + prefix
+	}
+	fallback := strings.TrimRight(baseNotify, "/") + prefix + "/orders/" + tradeNo
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return fallback

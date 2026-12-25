@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -50,45 +51,152 @@ func (h *WebhookHandler) RegisterRoutes(rg *gin.RouterGroup) {
 func (h *WebhookHandler) PaymentNotify(c *gin.Context) {
 	driverCode := strings.TrimSpace(c.Param("driver"))
 	gwUUID := strings.TrimSpace(c.Param("uuid"))
+	method := c.Request.Method
+	remoteIP := c.ClientIP()
+
 	if driverCode == "" || gwUUID == "" {
 		h.responder.NeutralNotFound(c)
 		return
 	}
 
+	slog.Info("payment webhook received",
+		"driver", driverCode,
+		"uuid", gwUUID,
+		"method", method,
+		"remote_ip", remoteIP,
+	)
+
 	ctx := c.Request.Context()
 	gw, driver, err := h.services.Payment.GetByUUIDAndDriver(ctx, gwUUID, driverCode)
 	if err != nil {
+		slog.Warn("payment webhook gateway lookup failed",
+			"driver", driverCode,
+			"uuid", gwUUID,
+			"method", method,
+			"remote_ip", remoteIP,
+			"reason", err.Error(),
+		)
 		h.responder.NeutralNotFound(c)
 		return
 	}
 
 	notifyReq, err := payment.NewNotifyRequest(c.Request)
 	if err != nil {
+		slog.Warn("payment webhook request parse failed",
+			"driver", gw.Payment,
+			"uuid", gw.UUID,
+			"method", method,
+			"remote_ip", remoteIP,
+			"reason", err.Error(),
+		)
 		c.String(http.StatusBadRequest, "fail")
 		return
 	}
 
 	result, err := driver.VerifyNotify(ctx, map[string]any(gw.Config), notifyReq)
 	if err != nil || result == nil {
+		reason := "empty_result"
+		if err != nil {
+			reason = err.Error()
+		}
+		slog.Warn("payment webhook verification failed",
+			"driver", gw.Payment,
+			"uuid", gw.UUID,
+			"method", method,
+			"remote_ip", remoteIP,
+			"reason", reason,
+		)
 		c.String(http.StatusBadRequest, "fail")
 		return
 	}
 
+	paidCentsLog := int64(-1)
+	if result.PaidAmountCents != nil {
+		paidCentsLog = *result.PaidAmountCents
+	}
+
 	// Non-settled / pending IPN notifications return 200 ACK without marking order paid.
-	if !result.Pending {
+	if result.Pending {
+		slog.Info("payment webhook pending/ignored",
+			"driver", gw.Payment,
+			"uuid", gw.UUID,
+			"method", method,
+			"trade_no", result.TradeNo,
+			"callback_no", result.CallbackNo,
+			"paid_cents", paidCentsLog,
+			"remote_ip", remoteIP,
+		)
+	} else {
 		if strings.TrimSpace(result.TradeNo) == "" {
+			slog.Warn("payment webhook missing trade_no",
+				"driver", gw.Payment,
+				"uuid", gw.UUID,
+				"method", method,
+				"callback_no", result.CallbackNo,
+				"remote_ip", remoteIP,
+				"reason", "missing_trade_no",
+			)
 			c.String(http.StatusBadRequest, "fail")
 			return
 		}
 		order, err := h.services.Order.GetByTradeNo(ctx, result.TradeNo, nil)
 		if err != nil || order == nil {
+			reason := "order_not_found"
+			if err != nil {
+				reason = err.Error()
+			}
+			slog.Warn("payment webhook order lookup failed",
+				"driver", gw.Payment,
+				"uuid", gw.UUID,
+				"method", method,
+				"trade_no", result.TradeNo,
+				"callback_no", result.CallbackNo,
+				"remote_ip", remoteIP,
+				"reason", reason,
+			)
 			c.String(http.StatusBadRequest, "fail")
 			return
 		}
-		// Idempotent replay: already settled orders ACK cleanly without re-running settlement.
-		if order.Status != model.OrderStatusCompleted {
+
+		// Handle terminal order states cleanly before invoking Paid().
+		switch order.Status {
+		case model.OrderStatusCompleted, model.OrderStatusDiscounted:
+			slog.Info("payment webhook idempotent replay on terminal settled order",
+				"driver", gw.Payment,
+				"uuid", gw.UUID,
+				"method", method,
+				"trade_no", result.TradeNo,
+				"callback_no", result.CallbackNo,
+				"paid_cents", paidCentsLog,
+				"order_status", order.Status,
+				"remote_ip", remoteIP,
+			)
+		case model.OrderStatusCancelled:
+			slog.Warn("payment webhook rejected for cancelled order",
+				"driver", gw.Payment,
+				"uuid", gw.UUID,
+				"method", method,
+				"trade_no", result.TradeNo,
+				"callback_no", result.CallbackNo,
+				"paid_cents", paidCentsLog,
+				"remote_ip", remoteIP,
+				"reason", "order_cancelled",
+			)
+			c.String(http.StatusBadRequest, "fail")
+			return
+		default:
 			// Verify the callback gateway matches the order's selected gateway if already bound.
 			if order.PaymentID != nil && *order.PaymentID > 0 && *order.PaymentID != gw.ID {
+				slog.Warn("payment webhook gateway mismatch",
+					"driver", gw.Payment,
+					"uuid", gw.UUID,
+					"method", method,
+					"trade_no", result.TradeNo,
+					"callback_no", result.CallbackNo,
+					"paid_cents", paidCentsLog,
+					"remote_ip", remoteIP,
+					"reason", "gateway_mismatch",
+				)
 				c.String(http.StatusBadRequest, "fail")
 				return
 			}
@@ -99,6 +207,17 @@ func (h *WebhookHandler) PaymentNotify(c *gin.Context) {
 					expectedCents += *order.HandlingAmount
 				}
 				if *result.PaidAmountCents < expectedCents {
+					slog.Warn("payment webhook amount mismatch",
+						"driver", gw.Payment,
+						"uuid", gw.UUID,
+						"method", method,
+						"trade_no", result.TradeNo,
+						"callback_no", result.CallbackNo,
+						"paid_cents", *result.PaidAmountCents,
+						"expected_cents", expectedCents,
+						"remote_ip", remoteIP,
+						"reason", "underpayment",
+					)
 					c.String(http.StatusBadRequest, "fail")
 					return
 				}
@@ -107,14 +226,57 @@ func (h *WebhookHandler) PaymentNotify(c *gin.Context) {
 			if cur := strings.ToUpper(strings.TrimSpace(result.Currency)); cur != "" {
 				expectedCur := expectedGatewayCurrency(gw.Config, h.services.Setting.GetString(ctx, "currency", "CNY"))
 				if expectedCur != "" && !strings.EqualFold(cur, expectedCur) {
+					slog.Warn("payment webhook currency mismatch",
+						"driver", gw.Payment,
+						"uuid", gw.UUID,
+						"method", method,
+						"trade_no", result.TradeNo,
+						"callback_no", result.CallbackNo,
+						"paid_cents", paidCentsLog,
+						"remote_ip", remoteIP,
+						"reason", "currency_mismatch",
+					)
 					c.String(http.StatusBadRequest, "fail")
 					return
 				}
 			}
 			if err := h.services.Order.Paid(ctx, result.TradeNo, result.CallbackNo); err != nil {
+				if ae, ok := service.AsAppError(err); ok && ae.HTTPStatus >= 400 && ae.HTTPStatus < 500 {
+					slog.Warn("payment webhook order state conflict",
+						"driver", gw.Payment,
+						"uuid", gw.UUID,
+						"method", method,
+						"trade_no", result.TradeNo,
+						"callback_no", result.CallbackNo,
+						"paid_cents", paidCentsLog,
+						"remote_ip", remoteIP,
+						"reason", ae.Message,
+					)
+					c.String(http.StatusBadRequest, "fail")
+					return
+				}
+				slog.Error("payment webhook settlement failed",
+					"driver", gw.Payment,
+					"uuid", gw.UUID,
+					"method", method,
+					"trade_no", result.TradeNo,
+					"callback_no", result.CallbackNo,
+					"paid_cents", paidCentsLog,
+					"remote_ip", remoteIP,
+					"reason", err.Error(),
+				)
 				c.String(http.StatusInternalServerError, "fail")
 				return
 			}
+			slog.Info("payment webhook settled",
+				"driver", gw.Payment,
+				"uuid", gw.UUID,
+				"method", method,
+				"trade_no", result.TradeNo,
+				"callback_no", result.CallbackNo,
+				"paid_cents", paidCentsLog,
+				"remote_ip", remoteIP,
+			)
 		}
 	}
 

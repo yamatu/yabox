@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"net"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -452,6 +454,7 @@ func (s *SettingService) SaveBatch(ctx context.Context, values map[string]any) e
 	var updatedSubTemplates []string
 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		disableLegacyRecaptcha := false
 		for rawKey, val := range values {
 			key := strings.ToLower(strings.TrimSpace(rawKey))
 			if key == "" {
@@ -501,14 +504,11 @@ func (s *SettingService) SaveBatch(ctx context.Context, values map[string]any) e
 				continue
 			}
 
-			// When captcha_enable is explicitly turned off, also clear legacy recaptcha_enable
-			// so migrated Xboard DBs don't stay stuck with captcha enabled.
+			// When captcha_enable is explicitly turned off, defer clearing legacy recaptcha_enable
+			// until after the loop so Go map iteration order cannot re-enable it in the same batch.
 			if key == "captcha_enable" {
 				if b, ok := parseSettingBool(val); ok && !b {
-					offRow := model.Setting{Name: "recaptcha_enable", Value: encodeSettingValue(false)}
-					if err := database.Upsert(tx, []string{"name"}, []string{"value", "updated_at"}, &offRow); err != nil {
-						return err
-					}
+					disableLegacyRecaptcha = true
 				}
 			}
 
@@ -517,6 +517,12 @@ func (s *SettingService) SaveBatch(ctx context.Context, values map[string]any) e
 				Value: encodeSettingValue(val),
 			}
 			if err := database.Upsert(tx, []string{"name"}, []string{"value", "updated_at"}, &row); err != nil {
+				return err
+			}
+		}
+		if disableLegacyRecaptcha {
+			offRow := model.Setting{Name: "recaptcha_enable", Value: encodeSettingValue(false)}
+			if err := database.Upsert(tx, []string{"name"}, []string{"value", "updated_at"}, &offRow); err != nil {
 				return err
 			}
 		}
@@ -777,6 +783,43 @@ func (s *SettingService) ResolveCaptchaConfig(ctx context.Context) CaptchaConfig
 	return out
 }
 
+// PortalPrefix returns the normalized routes.portal_prefix (empty when mounted at root).
+func (s *SettingService) PortalPrefix() string {
+	if s == nil || s.cfg == nil {
+		return ""
+	}
+	p := strings.TrimSpace(s.cfg.Routes.PortalPrefix)
+	if p == "" || p == "/" {
+		return ""
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return strings.TrimRight(p, "/")
+}
+
+// UpgradeURLToHTTPS upgrades an http:// URL/origin to https:// while preserving custom ports
+// (e.g. :7001) and stripping default HTTP/HTTPS ports (:80, :443).
+func UpgradeURLToHTTPS(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.Host == "" {
+		return s
+	}
+	u.Scheme = "https"
+	if host, port, err := net.SplitHostPort(u.Host); err == nil && (port == "80" || port == "443") {
+		if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+			u.Host = "[" + host + "]"
+		} else {
+			u.Host = host
+		}
+	}
+	return u.String()
+}
+
 // SubscribeURL builds the user's subscription URL using configured subscribe_url / app_url
 // and Yabox's dynamic routes.sub_prefix, expanding [min-max] and [uuid] patterns.
 func (s *SettingService) SubscribeURL(ctx context.Context, token string) string {
@@ -787,6 +830,9 @@ func (s *SettingService) SubscribeURL(ctx context.Context, token string) string 
 	base := pickRandomCSVItem(rawBase)
 	base = expandSubPattern(base)
 	base = strings.TrimRight(base, "/")
+	if s.GetBool(ctx, "force_https", false) {
+		base = strings.TrimRight(UpgradeURLToHTTPS(base), "/")
+	}
 
 	subPrefix := "/feed"
 	if s.cfg != nil && strings.TrimSpace(s.cfg.Routes.SubPrefix) != "" {

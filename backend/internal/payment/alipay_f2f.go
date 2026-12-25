@@ -15,11 +15,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const defaultAlipayGateway = "https://openapi.alipay.com/gateway.do"
+
+var pemArmorMarkerRE = regexp.MustCompile(`-----+(?:BEGIN|END)[^-\r\n]+-----+`)
 
 // AlipayF2FDriver implements Alipay Face-to-Face (alipay.trade.precreate) with RSA2 signing
 // and hardened PEM/raw-base64 PKCS#1/PKCS#8 key parsing (fixing upstream multi-line PEM bug).
@@ -252,7 +255,7 @@ func ParseRSAPrivateKey(raw string) (*rsa.PrivateKey, error) {
 
 	// 2. Strip any malformed PEM headers/footers and whitespace, then decode raw base64 DER.
 	cleaned := stripPEMArmor(s)
-	der, err := base64.StdEncoding.DecodeString(cleaned)
+	der, err := decodeBase64Flexible(cleaned)
 	if err != nil {
 		return nil, fmt.Errorf("base64 decode private key: %w", err)
 	}
@@ -285,7 +288,7 @@ func ParseRSAPublicKey(raw string) (*rsa.PublicKey, error) {
 	}
 
 	cleaned := stripPEMArmor(s)
-	der, err := base64.StdEncoding.DecodeString(cleaned)
+	der, err := decodeBase64Flexible(cleaned)
 	if err != nil {
 		return nil, fmt.Errorf("base64 decode public key: %w", err)
 	}
@@ -311,17 +314,14 @@ func parseRSAPublicKeyDER(der []byte) (*rsa.PublicKey, error) {
 	return nil, errors.New("failed to parse RSA public key")
 }
 
-func stripPEMArmor(raw string) string {
-	lines := strings.Split(raw, "\n")
-	var b strings.Builder
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "-----BEGIN ") || strings.HasPrefix(trimmed, "-----END ") {
-			continue
-		}
-		b.WriteString(trimmed)
+func decodeBase64Flexible(cleaned string) ([]byte, error) {
+	if der, err := base64.StdEncoding.DecodeString(cleaned); err == nil {
+		return der, nil
 	}
-	cleaned := strings.ReplaceAll(b.String(), "\r", "")
-	cleaned = strings.ReplaceAll(cleaned, " ", "")
-	return cleaned
+	return base64.RawStdEncoding.DecodeString(strings.TrimRight(cleaned, "="))
+}
+
+func stripPEMArmor(raw string) string {
+	stripped := pemArmorMarkerRE.ReplaceAllString(raw, "")
+	return strings.NewReplacer("\r", "", "\n", "", " ", "", "\t", "").Replace(stripped)
 }

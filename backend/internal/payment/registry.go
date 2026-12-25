@@ -1,6 +1,7 @@
 package payment
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,16 +40,26 @@ var (
 	ErrVerifyFailed    = errors.New("payment signature verification failed")
 )
 
+// FieldOption represents an option for a select field in a driver configuration schema.
+type FieldOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
 // ConfigField describes a dynamic form field for a payment driver in the Operator Console.
 type ConfigField struct {
-	Key         string   `json:"key"`
-	Label       string   `json:"label"`
-	Type        string   `json:"type"` // "input", "textarea", "secret", "select"
-	Description string   `json:"description,omitempty"`
-	Required    bool     `json:"required"`
-	Options     []string `json:"options,omitempty"`
-	Default     string   `json:"default,omitempty"`
+	Key         string        `json:"key"`
+	Label       string        `json:"label"`
+	Type        string        `json:"type"` // "text", "input", "textarea", "secret", "select", "number", "switch"
+	Placeholder string        `json:"placeholder,omitempty"`
+	Description string        `json:"description,omitempty"`
+	Required    bool          `json:"required"`
+	Options     []FieldOption `json:"options,omitempty"`
+	Default     string        `json:"default,omitempty"`
 }
+
+// FieldSpec is an alias for ConfigField.
+type FieldSpec = ConfigField
 
 // DriverInfo summarizes a registered payment driver.
 type DriverInfo struct {
@@ -87,7 +98,8 @@ type NotifyRequest struct {
 }
 
 // NewNotifyRequest parses an incoming *http.Request into a NotifyRequest, preserving raw body
-// bytes for HMAC verification while also decoding query and form parameters.
+// bytes for HMAC verification while decoding query, x-www-form-urlencoded, multipart/form-data,
+// and flat JSON payload parameters.
 func NewNotifyRequest(r *http.Request) (*NotifyRequest, error) {
 	if r == nil {
 		return nil, ErrInvalidNotify
@@ -102,24 +114,115 @@ func NewNotifyRequest(r *http.Request) (*NotifyRequest, error) {
 		raw = b
 	}
 
-	form := url.Values{}
+	query := r.URL.Query()
+	bodyForm := url.Values{}
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-	if strings.Contains(ct, "application/x-www-form-urlencoded") || (len(raw) > 0 && !strings.HasPrefix(strings.TrimSpace(string(raw)), "{")) {
-		if parsed, err := url.ParseQuery(string(raw)); err == nil {
-			form = parsed
+	trimmedBody := strings.TrimSpace(string(raw))
+
+	switch {
+	case strings.Contains(ct, "multipart/form-data"):
+		if len(raw) > 0 {
+			cloneReq := &http.Request{
+				Method: r.Method,
+				Header: r.Header,
+				Body:   io.NopCloser(bytes.NewReader(raw)),
+			}
+			if err := cloneReq.ParseMultipartForm(2 << 20); err == nil && cloneReq.MultipartForm != nil {
+				for k, vals := range cloneReq.MultipartForm.Value {
+					for _, v := range vals {
+						bodyForm.Add(k, v)
+					}
+				}
+				_ = cloneReq.MultipartForm.RemoveAll()
+			}
+		}
+	case strings.Contains(ct, "application/json") || (ct == "" && strings.HasPrefix(trimmedBody, "{")):
+		if len(raw) > 0 {
+			parseFlatJSONToValues(raw, bodyForm)
+		}
+	case strings.Contains(ct, "application/x-www-form-urlencoded"):
+		if len(raw) > 0 {
+			if parsed, err := url.ParseQuery(string(raw)); err == nil {
+				bodyForm = parsed
+			}
+		}
+	default:
+		if len(raw) > 0 {
+			if strings.HasPrefix(trimmedBody, "{") {
+				parseFlatJSONToValues(raw, bodyForm)
+			} else if parsed, err := url.ParseQuery(string(raw)); err == nil {
+				bodyForm = parsed
+			}
+		}
+	}
+
+	// Merge query and body fields into Form (body parameters take precedence when non-empty).
+	merged := url.Values{}
+	for k, vals := range query {
+		if len(vals) > 0 {
+			merged[k] = append([]string(nil), vals...)
+		}
+	}
+	for k, vals := range bodyForm {
+		if len(vals) == 0 {
+			continue
+		}
+		if vals[0] != "" || merged.Get(k) == "" {
+			merged[k] = append([]string(nil), vals...)
 		}
 	}
 
 	return &NotifyRequest{
 		Method:  r.Method,
 		Headers: r.Header.Clone(),
-		Query:   r.URL.Query(),
-		Form:    form,
+		Query:   query,
+		Form:    merged,
 		RawBody: raw,
 	}, nil
 }
 
-// Params merges Query and Form parameters (Form values take precedence on collision).
+func parseFlatJSONToValues(raw []byte, dst url.Values) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return
+	}
+	for k, v := range obj {
+		if s, ok := scalarJSONToString(v); ok {
+			dst.Set(k, s)
+		}
+	}
+}
+
+func scalarJSONToString(v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+	switch typed := v.(type) {
+	case string:
+		return typed, true
+	case json.Number:
+		return typed.String(), true
+	case bool:
+		if typed {
+			return "true", true
+		}
+		return "false", true
+	case int:
+		return strconv.Itoa(typed), true
+	case int64:
+		return strconv.FormatInt(typed, 10), true
+	case uint64:
+		return strconv.FormatUint(typed, 10), true
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64), true
+	default:
+		return "", false
+	}
+}
+
+// Params merges Query and Form parameters (non-empty Form values take precedence on collision).
 func (n *NotifyRequest) Params() map[string]string {
 	out := make(map[string]string)
 	if n == nil {
@@ -132,7 +235,9 @@ func (n *NotifyRequest) Params() map[string]string {
 	}
 	for k, vals := range n.Form {
 		if len(vals) > 0 {
-			out[k] = vals[0]
+			if vals[0] != "" || out[k] == "" {
+				out[k] = vals[0]
+			}
 		}
 	}
 	return out
@@ -324,10 +429,18 @@ func CalcHandlingFee(p *model.Payment, totalAmount int64) int64 {
 }
 
 // BuildNotifyURL constructs the webhook callback URL for a gateway.
+// It normalizes bare notify_domain values (prepending https:// or the scheme from defaultBaseURL),
+// strips accidental paths/queries on notify_domain, and preserves custom ports (e.g. :7001).
 func BuildNotifyURL(p *model.Payment, defaultBaseURL, hookPrefix string) string {
-	base := strings.TrimRight(strings.TrimSpace(defaultBaseURL), "/")
+	fallbackBase := strings.TrimRight(strings.TrimSpace(defaultBaseURL), "/")
+	fallbackScheme := "https"
+	if u, err := url.Parse(fallbackBase); err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) {
+		fallbackScheme = strings.ToLower(u.Scheme)
+	}
+
+	base := fallbackBase
 	if p != nil && p.NotifyDomain != nil && strings.TrimSpace(*p.NotifyDomain) != "" {
-		base = strings.TrimRight(strings.TrimSpace(*p.NotifyDomain), "/")
+		base = normalizeNotifyOrigin(*p.NotifyDomain, fallbackScheme)
 	}
 	hp := strings.TrimSpace(hookPrefix)
 	if hp == "" {
@@ -341,6 +454,25 @@ func BuildNotifyURL(p *model.Payment, defaultBaseURL, hookPrefix string) string 
 		return base + hp + "/pay"
 	}
 	return fmt.Sprintf("%s%s/pay/%s/%s", base, hp, p.Payment, p.UUID)
+}
+
+func normalizeNotifyOrigin(raw, fallbackScheme string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if fallbackScheme != "http" && fallbackScheme != "https" {
+		fallbackScheme = "https"
+	}
+	if !strings.Contains(s, "://") {
+		s = strings.TrimLeft(s, "/")
+		s = fallbackScheme + "://" + s
+	}
+	u, err := url.Parse(s)
+	if err == nil && u.Scheme != "" && u.Host != "" {
+		return strings.ToLower(u.Scheme) + "://" + u.Host
+	}
+	return strings.TrimRight(s, "/")
 }
 
 // ListPublic returns enabled gateways safe for User Portal checkout.
@@ -557,6 +689,8 @@ func (s *GatewayService) generateUniqueUUID(ctx context.Context) (string, error)
 }
 
 // cfgString reads a trimmed string from a config map, trying fallback keys in order.
+// Numeric values (including JSON-unmarshaled float64 >= 1,000,000) are formatted cleanly
+// without scientific notation.
 func cfgString(cfg map[string]any, keys ...string) string {
 	for _, k := range keys {
 		if v, ok := cfg[k]; ok && v != nil {
@@ -569,6 +703,30 @@ func cfgString(cfg map[string]any, keys ...string) string {
 				if s := strings.TrimSpace(typed.String()); s != "" {
 					return s
 				}
+			case int:
+				return strconv.Itoa(typed)
+			case int8:
+				return strconv.FormatInt(int64(typed), 10)
+			case int16:
+				return strconv.FormatInt(int64(typed), 10)
+			case int32:
+				return strconv.FormatInt(int64(typed), 10)
+			case int64:
+				return strconv.FormatInt(typed, 10)
+			case uint:
+				return strconv.FormatUint(uint64(typed), 10)
+			case uint8:
+				return strconv.FormatUint(uint64(typed), 10)
+			case uint16:
+				return strconv.FormatUint(uint64(typed), 10)
+			case uint32:
+				return strconv.FormatUint(uint64(typed), 10)
+			case uint64:
+				return strconv.FormatUint(typed, 10)
+			case float32:
+				return strconv.FormatFloat(float64(typed), 'f', -1, 32)
+			case float64:
+				return strconv.FormatFloat(typed, 'f', -1, 64)
 			default:
 				if s := strings.TrimSpace(fmt.Sprint(typed)); s != "" {
 					return s
@@ -579,24 +737,79 @@ func cfgString(cfg map[string]any, keys ...string) string {
 	return ""
 }
 
-// formatCentsYuan converts integer minor units (cents) into a 2-decimal major string (e.g. 1999 -> "19.99").
+// formatCentsYuan converts integer minor units (cents) into a 2-decimal major string (e.g. 1999 -> "19.99")
+// using exact integer arithmetic without float64 rounding errors.
 func formatCentsYuan(cents int64) string {
-	return fmt.Sprintf("%.2f", float64(cents)/100.0)
+	if cents < 0 {
+		neg := -cents
+		return fmt.Sprintf("-%d.%02d", neg/100, neg%100)
+	}
+	return fmt.Sprintf("%d.%02d", cents/100, cents%100)
 }
 
-// parseMajorAmountToCents parses a decimal major-unit amount string (e.g. "19.99") into integer cents.
+// parseMajorAmountToCents parses a decimal major-unit amount string (e.g. "19.99") into exact integer cents
+// without float64 rounding errors.
 // Returns (nil, true) when raw is empty; (nil, false) when non-empty and invalid or negative.
 func parseMajorAmountToCents(raw string) (*int64, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return nil, true
 	}
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") {
 		return nil, false
 	}
-	cents := int64(math.Round(v * 100.0))
-	return &cents, true
+	parts := strings.Split(s, ".")
+	if len(parts) > 2 {
+		return nil, false
+	}
+	wholeStr := parts[0]
+	fracStr := ""
+	if len(parts) == 2 {
+		fracStr = parts[1]
+	}
+	if wholeStr == "" && fracStr == "" {
+		return nil, false
+	}
+
+	var whole int64
+	for i := 0; i < len(wholeStr); i++ {
+		ch := wholeStr[i]
+		if ch < '0' || ch > '9' {
+			return nil, false
+		}
+		digit := int64(ch - '0')
+		if whole > (math.MaxInt64-digit)/10 {
+			return nil, false
+		}
+		whole = whole*10 + digit
+	}
+	if whole > math.MaxInt64/100 {
+		return nil, false
+	}
+
+	var fracCents int64
+	for i := 0; i < len(fracStr); i++ {
+		ch := fracStr[i]
+		if ch < '0' || ch > '9' {
+			return nil, false
+		}
+		switch i {
+		case 0:
+			fracCents += int64(ch-'0') * 10
+		case 1:
+			fracCents += int64(ch - '0')
+		case 2:
+			if ch >= '5' {
+				fracCents++
+			}
+		}
+	}
+
+	total := whole*100 + fracCents
+	if total < 0 {
+		return nil, false
+	}
+	return &total, true
 }
 
 // parseMinorCents parses an integer minor-unit amount string (e.g. "1999") into integer cents.
