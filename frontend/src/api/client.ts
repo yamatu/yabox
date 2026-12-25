@@ -211,3 +211,126 @@ export async function apiDownload(
   a.remove();
   URL.revokeObjectURL(blobUrl);
 }
+
+export type UploadProgressHandler = (loaded: number, total: number, pct: number) => void;
+
+export interface ApiUploadOptions {
+  method?: 'POST' | 'PUT' | 'PATCH';
+  query?: QueryParams;
+  body?: FormData | Record<string, unknown>;
+  onProgress?: UploadProgressHandler;
+  signal?: AbortSignal;
+  skipAuthCleanup?: boolean;
+}
+
+export function apiUploadWithProgress<T>(
+  path: string,
+  options: ApiUploadOptions = {},
+): Promise<T> {
+  const {
+    method = 'POST',
+    query,
+    body,
+    onProgress,
+    signal,
+    skipAuthCleanup,
+  } = options;
+  const url = buildApiUrl(path, query);
+  const { token, locale } = useSessionStore.getState();
+
+  return new Promise<T>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ApiError(0, 'ABORTED', '上传已取消'));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url, true);
+    xhr.withCredentials = true;
+
+    if (token) {
+      xhr.setRequestHeader(runtime.authHeader, token);
+    }
+    if (locale) {
+      xhr.setRequestHeader('Accept-Language', locale);
+    }
+
+    const handleAbort = () => {
+      xhr.abort();
+    };
+    if (signal) {
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+    const cleanup = () => {
+      if (signal) {
+        signal.removeEventListener('abort', handleAbort);
+      }
+    };
+
+    if (onProgress && xhr.upload) {
+      xhr.upload.onprogress = (ev: ProgressEvent) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          const pct = Math.min(100, Math.max(0, Math.round((ev.loaded / ev.total) * 100)));
+          onProgress(ev.loaded, ev.total, pct);
+        } else if (ev.loaded > 0) {
+          onProgress(ev.loaded, ev.total || 0, 0);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      cleanup();
+      if (xhr.status === 204 || xhr.status === 304) {
+        resolve(undefined as T);
+        return;
+      }
+
+      let payload: ApiEnvelope<T> | null = null;
+      try {
+        payload = xhr.responseText ? (JSON.parse(xhr.responseText) as ApiEnvelope<T>) : null;
+      } catch {
+        payload = null;
+      }
+
+      if (xhr.status < 200 || xhr.status >= 300 || (payload && payload.ok === false)) {
+        if (xhr.status === 401 && !skipAuthCleanup) {
+          useSessionStore.getState().clearSession();
+        }
+        reject(
+          new ApiError(
+            xhr.status,
+            payload?.code || `HTTP_${xhr.status}`,
+            payload?.message || xhr.statusText || '上传失败',
+            payload?.fields,
+          ),
+        );
+        return;
+      }
+
+      if (payload && 'data' in payload) {
+        resolve(payload.data as T);
+      } else {
+        resolve((payload as unknown as T) ?? (undefined as T));
+      }
+    };
+
+    xhr.onerror = () => {
+      cleanup();
+      reject(new ApiError(0, 'NETWORK_ERROR', '网络连接中断，上传失败'));
+    };
+
+    xhr.onabort = () => {
+      cleanup();
+      reject(new ApiError(0, 'ABORTED', '上传已取消'));
+    };
+
+    if (body instanceof FormData) {
+      xhr.send(body);
+    } else if (body !== undefined) {
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.send(JSON.stringify(body));
+    } else {
+      xhr.send();
+    }
+  });
+}

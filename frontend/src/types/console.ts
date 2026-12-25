@@ -1044,3 +1044,101 @@ export interface MigrationFleetConfigEntryDTO {
   filename: string;
   content: string;
 }
+
+// ============================================================================
+// 6. Client App Releases & Dynamic Remote Config
+// ============================================================================
+
+export type AppReleasePlatform = 'windows' | 'android' | 'macos' | 'linux' | 'ios';
+
+export type AppReleaseStorageMode = 'local' | 'external';
+
+export interface AppReleaseItem {
+  id: number;
+  platform: AppReleasePlatform;
+  version: string;
+  description: string;
+  release_notes: string;
+  force_update: boolean;
+  direct_download: boolean;
+  active: boolean;
+  storage_mode: AppReleaseStorageMode;
+  file_name: string;
+  external_url: string;
+  file_size: number;
+  sha256: string;
+  content_type: string;
+  download_count: number;
+  file_exists: boolean;
+  download_url: string;
+  stable_download_url: string;
+  created_at: number | string;
+  updated_at: number | string;
+}
+
+export interface ClientPanelEndpoint {
+  url: string;
+  description: string;
+}
+
+export interface ClientOnlineSupportEndpoint {
+  url: string;
+  description: string;
+  apiBaseUrl?: string;
+  wsBaseUrl?: string;
+}
+
+export interface ClientRemoteConfigSettings {
+  panel_type: string;
+  panels: Record<string, ClientPanelEndpoint[]>;
+  online_support: ClientOnlineSupportEndpoint[];
+  download_base_url: string;
+  extra_json: string;
+}
+
+export interface AppReleaseEndpoints {
+  config_json_url: string;
+  manifest_json_url: string;
+  check_update_base_url: string;
+  latest_base_url: string;
+}
+
+export interface AppReleaseListResponse {
+  items: AppReleaseItem[];
+  client_config: ClientRemoteConfigSettings;
+  generated_config: Record<string, unknown>;
+  endpoints: AppReleaseEndpoints;
+  storage_dir: string;
+  max_upload_bytes: number;
+}
+
+export interface AppReleaseCreateInput {
+  platform: AppReleasePlatform;
+  version: string;
+  description: string;
+  release_notes?: string;
+  force_update?: boolean;
+  direct_download?: boolean;
+  active?: boolean;
+  storage_mode: AppReleaseStorageMode;
+  external_url?: string;
+  sha256?: string;
+  file_size?: number;
+  file?: File | null;
+}
+
+export interface AppReleaseUpdateInput {
+  platform?: AppReleasePlatform;
+  version?: string;
+  description?: string;
+  release_notes?: string;
+  force_update?: boolean;
+  direct_download?: boolean;
+  active?: boolean;
+  storage_mode?: AppReleaseStorageMode;
+  external_url?: string;
+  sha256?: string;
+  file_size?: number;
+}
+
+export type UploadProgressCallback = (loaded: number, total: number, pct: number) => void;

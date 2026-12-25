@@ -126,6 +126,7 @@ export const zh: Record<TranslationKey, string> = {
   'console.groupsRoutes': '权限组与路由',
   'console.groupSystem': '系统',
   'console.settings': '系统配置',
+  'console.releases': '客户端更新',
   'console.gateways': '支付网关',
   'console.extensions': '扩展插件',
   'console.appearance': '外观与伪装',

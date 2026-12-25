@@ -48,6 +48,13 @@ database:
   # GORM SQL logger verbosity: silent | error | warn | info
   log_level: "warn"
 
+storage:
+  # Persistent directory for uploaded client app release packages (.exe/.apk/.dmg/.zip/etc.).
+  # Override via YABOX_RELEASES_DIR.
+  # When blank, defaults to <dir-of-sqlite-dsn>/releases (for SQLite), /data/releases (if writable),
+  # or ./data/releases.
+  releases_dir: "./data/releases"
+
 redis:
   # Set enabled: true for multi-instance HA deployments (WebSocket PubSub + shared cache).
   # When false, Yabox runs cleanly with its zero-dependency in-memory cache/PubSub store.

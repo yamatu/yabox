@@ -113,6 +113,9 @@ func (h *ClientV1Handler) RegisterRoutes(baseGroup *gin.RouterGroup, opts Client
 	guest.GET("/comm/config", h.GuestCommConfig)
 	guest.GET("/plan/fetch", h.GuestPlanFetch)
 
+	// 1b. Mode B Client App Update Check (GET {client_prefix}/api/v1/check-update)
+	v1.GET("/check-update", h.CheckUpdate)
+
 	// 2. Passport (auth & registration) — protected with tight IP rate limits
 	passport := v1.Group("/passport")
 	passport.POST("/auth/login", h.limitIP("v1:login", 30, time.Minute), h.PassportLogin)
@@ -277,6 +280,24 @@ func (h *ClientV1Handler) GuestCommConfig(c *gin.Context) {
 		"logo":                         emptyStrNil(st.GetString(ctx, "logo", "")),
 		"is_recaptcha":                 isRecaptcha,
 	})
+}
+
+// CheckUpdate serves GET {client_prefix}/api/v1/check-update returning Xboard-Mihomo Mode B JSON.
+func (h *ClientV1Handler) CheckUpdate(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if h.services == nil || h.services.Release == nil {
+		c.JSON(http.StatusOK, service.CheckUpdateResponse{})
+		return
+	}
+	ctx := c.Request.Context()
+	origin := resolvePanelOrigin(ctx, h.services.Setting, c)
+	apiPrefix := strings.TrimRight(h.cfg.Routes.APIPrefix, "/")
+	res, err := h.services.Release.CheckUpdate(ctx, origin, apiPrefix, c.Query("version"), c.Query("platform"))
+	if err != nil {
+		v1Fail(c, http.StatusInternalServerError, "Failed to check for updates")
+		return
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 // GuestPlanFetch serves GET /api/v1/guest/plan/fetch (public catalog in V1 Plan cent schema).

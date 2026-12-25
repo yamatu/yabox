@@ -124,6 +124,7 @@ export const en = {
   'console.groupsRoutes': 'Groups & Routes',
   'console.groupSystem': 'System',
   'console.settings': 'Settings',
+  'console.releases': 'Client Releases',
   'console.gateways': 'Payment Gateways',
   'console.extensions': 'Extensions',
   'console.appearance': 'Appearance',

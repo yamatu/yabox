@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,12 +25,18 @@ const (
 type Config struct {
 	Server       ServerConfig       `yaml:"server"`
 	Database     DatabaseConfig     `yaml:"database"`
+	Storage      StorageConfig      `yaml:"storage"`
 	Redis        RedisConfig        `yaml:"redis"`
 	Cache        CacheConfig        `yaml:"cache"`
 	Auth         AuthConfig         `yaml:"auth"`
 	Routes       RoutesConfig       `yaml:"routes"`
 	Stealth      StealthConfig      `yaml:"stealth"`
 	LegacyBridge LegacyBridgeConfig `yaml:"legacy_bridge"`
+}
+
+// StorageConfig configures persistent local file storage directories.
+type StorageConfig struct {
+	ReleasesDir string `yaml:"releases_dir"`
 }
 
 type ServerConfig struct {
@@ -266,6 +273,87 @@ func LoadBytes(data []byte) (*Config, error) {
 // ConsoleAPIPrefix returns the mounted Console API route prefix (e.g. "/gw/ops").
 func (c *Config) ConsoleAPIPrefix() string {
 	return c.Routes.APIPrefix + c.Routes.ConsolePrefix
+}
+
+// ResolveReleasesDir determines the persistent directory used to store uploaded client
+// application release packages:
+//  1. explicit storage.releases_dir (or YABOX_RELEASES_DIR)
+//  2. filepath.Join(filepath.Dir(dsn), "releases") when SQLite DSN points to a file path
+//  3. "/data/releases" when "/data" exists and is writable
+//  4. "./data/releases" fallback
+func (c *Config) ResolveReleasesDir() string {
+	if c != nil {
+		if explicit := strings.TrimSpace(c.Storage.ReleasesDir); explicit != "" {
+			return filepath.Clean(explicit)
+		}
+		driver := strings.ToLower(strings.TrimSpace(c.Database.Driver))
+		if driver == "" || driver == "sqlite" || driver == "sqlite3" {
+			if dbPath, ok := sqliteFilePath(c.Database.DSN); ok {
+				return filepath.Join(filepath.Dir(dbPath), "releases")
+			}
+		}
+	}
+	if isDirWritable("/data") {
+		return "/data/releases"
+	}
+	return filepath.Join(".", "data", "releases")
+}
+
+// EnsureReleasesDir resolves the releases directory and creates it with 0o755 permissions.
+func (c *Config) EnsureReleasesDir() (string, error) {
+	dir := c.ResolveReleasesDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return dir, fmt.Errorf("create releases directory %q: %w", dir, err)
+	}
+	return dir, nil
+}
+
+func sqliteFilePath(dsn string) (string, bool) {
+	s := strings.TrimSpace(dsn)
+	if s == "" || s == ":memory:" {
+		return "", false
+	}
+	if strings.HasPrefix(strings.ToLower(s), "file:") {
+		rest := s[5:]
+		if idx := strings.IndexByte(rest, '?'); idx >= 0 {
+			query := strings.ToLower(rest[idx+1:])
+			if strings.Contains(query, "mode=memory") {
+				return "", false
+			}
+			rest = rest[:idx]
+		}
+		rest = strings.TrimSpace(rest)
+		if rest == "" || rest == ":memory:" {
+			return "", false
+		}
+		return filepath.Clean(rest), true
+	}
+	if idx := strings.IndexByte(s, '?'); idx >= 0 {
+		query := strings.ToLower(s[idx+1:])
+		if strings.Contains(query, "mode=memory") {
+			return "", false
+		}
+		s = strings.TrimSpace(s[:idx])
+	}
+	if s == "" || s == ":memory:" {
+		return "", false
+	}
+	return filepath.Clean(s), true
+}
+
+func isDirWritable(dir string) bool {
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".yabox-write-probe-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
 }
 
 // IsNodeBridgeActive reports whether legacy node bridge is enabled and not past sunset_at.
@@ -574,6 +662,9 @@ func (c *Config) applyEnv() {
 	setStr("YABOX_DB_TIMEZONE", &c.Database.Timezone)
 	setInt("YABOX_DB_MAX_OPEN", &c.Database.MaxOpen)
 	setInt("YABOX_DB_MAX_IDLE", &c.Database.MaxIdle)
+
+	// Storage
+	setStr("YABOX_RELEASES_DIR", &c.Storage.ReleasesDir)
 
 	// Redis / Cache
 	setBool("YABOX_REDIS_ENABLED", &c.Redis.Enabled)

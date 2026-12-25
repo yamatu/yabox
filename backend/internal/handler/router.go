@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -158,22 +159,43 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		if !strings.HasPrefix(consoleSeg, "/") {
 			consoleSeg = "/" + consoleSeg
 		}
-		migImportPath := apiPrefix + strings.TrimRight(consoleSeg, "/") + "/migration/import"
-		migArchivePath := apiPrefix + strings.TrimRight(consoleSeg, "/") + "/migration/archive-import"
+		consoleBase := apiPrefix + strings.TrimRight(consoleSeg, "/")
+		migImportPath := consoleBase + "/migration/import"
+		migArchivePath := consoleBase + "/migration/archive-import"
+		releasesPath := consoleBase + "/releases"
+		releasesPrefix := releasesPath + "/"
 
-		apiGroup := r.Group(apiPrefix, middleware.RouteBodySizeLimit(
+		apiGroup := r.Group(apiPrefix, middleware.DynamicBodySizeLimit(
 			middleware.DefaultAPIBodyLimit,
-			middleware.MigrationArchiveBodyLimit,
-			func(c *gin.Context) bool {
+			func(c *gin.Context) int64 {
 				p := c.Request.URL.Path
-				return p == migImportPath || p == migArchivePath
+				if c.Request.Method == http.MethodPost &&
+					strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type"))), "multipart/") {
+					if p == releasesPath {
+						return middleware.AppReleaseBodyLimit
+					}
+					if strings.HasPrefix(p, releasesPrefix) && strings.HasSuffix(p, "/file") {
+						mid := strings.TrimSuffix(strings.TrimPrefix(p, releasesPrefix), "/file")
+						if mid != "" && !strings.Contains(mid, "/") {
+							return middleware.AppReleaseBodyLimit
+						}
+					}
+				}
+				if p == migImportPath || p == migArchivePath {
+					return middleware.MigrationArchiveBodyLimit
+				}
+				return middleware.DefaultAPIBodyLimit
 			},
 		))
 
 		// Public endpoints: {api}/pub/*
+		pubGroup := apiGroup.Group("/pub")
 		pubHandler := NewPublicHandler(cfg, deps.Services)
 		pubHandler.SetFaviconHandler(favicon)
-		pubHandler.RegisterRoutes(apiGroup.Group("/pub"))
+		pubHandler.RegisterRoutes(pubGroup)
+
+		releaseHandler := NewReleaseHandler(cfg, deps.Services, responder)
+		releaseHandler.RegisterPublicRoutes(pubGroup)
 
 		// Session & auth endpoints: {api}/session/*
 		authHandler := NewAuthHandler(cfg, deps.Services, authMW)
@@ -198,6 +220,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		consoleSys.RegisterRoutes(consoleGroup)
 		NewConsoleUsersHandler(cfg, deps.DB, deps.Services).RegisterRoutes(consoleGroup)
 		NewConsoleCommerceHandler(deps.DB, deps.Services).RegisterRoutes(consoleGroup)
+		releaseHandler.RegisterConsoleRoutes(consoleGroup)
 		if deps.ServerSvc != nil && deps.MachineSvc != nil {
 			NewConsoleNodesHandler(cfg, deps.Services, deps.ServerSvc, deps.MachineSvc).RegisterRoutes(consoleGroup)
 		}

@@ -16,6 +16,8 @@ const (
 	NodeTelemetryBodyLimit int64 = 8 << 20
 	// MigrationArchiveBodyLimit is the 100 MiB ceiling reserved exclusively for snapshot archive uploads.
 	MigrationArchiveBodyLimit int64 = 100 << 20
+	// AppReleaseBodyLimit is the 512 MiB ceiling reserved for client application release package uploads.
+	AppReleaseBodyLimit int64 = 512 << 20
 )
 
 // BodySizeLimit enforces an explicit upper bound on HTTP request bodies using both an early
@@ -38,10 +40,23 @@ func BodySizeLimit(maxBytes int64) gin.HandlerFunc {
 
 // RouteBodySizeLimit applies defaultMax to all routes except paths matching overrideFn, which receive overrideMax.
 func RouteBodySizeLimit(defaultMax, overrideMax int64, overrideFn func(*gin.Context) bool) gin.HandlerFunc {
+	return DynamicBodySizeLimit(defaultMax, func(c *gin.Context) int64 {
+		if overrideFn != nil && overrideFn(c) {
+			return overrideMax
+		}
+		return defaultMax
+	})
+}
+
+// DynamicBodySizeLimit enforces per-request body size limits determined by limitFn.
+// If limitFn is nil or returns <= 0, defaultMax is applied.
+func DynamicBodySizeLimit(defaultMax int64, limitFn func(*gin.Context) int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		limit := defaultMax
-		if overrideFn != nil && overrideFn(c) {
-			limit = overrideMax
+		if limitFn != nil {
+			if custom := limitFn(c); custom > 0 {
+				limit = custom
+			}
 		}
 		if limit <= 0 || c.Request == nil || c.Request.Body == nil {
 			c.Next()

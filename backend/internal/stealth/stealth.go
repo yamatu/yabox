@@ -113,6 +113,12 @@ func (w *headerSanitizingWriter) WriteString(s string) (int, error) {
 	return w.ResponseWriter.WriteString(s)
 }
 
+// Unwrap exposes the underlying http.ResponseWriter so http.NewResponseController
+// can extend read/write deadlines for streaming uploads and downloads.
+func (w *headerSanitizingWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // HeadersMiddleware strips X-Powered-By / Via / Server (or sets configured ServerHeader)
 // and injects any operator-configured custom headers.
 func (r *Responder) HeadersMiddleware() gin.HandlerFunc {

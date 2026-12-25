@@ -23,6 +23,7 @@ import {
   Server,
   Settings,
   TicketPercent,
+  UploadCloud,
   Users,
   X,
 } from 'lucide-react';
@@ -80,6 +81,7 @@ export const DEFAULT_CONSOLE_NAV: ConsoleNavGroup[] = [
     groupKey: 'console.groupSystem',
     items: [
       { path: 'settings', labelKey: 'console.settings', icon: Settings },
+      { path: 'releases', labelKey: 'console.releases', icon: UploadCloud },
       { path: 'gateways', labelKey: 'console.gateways', icon: CreditCard },
       { path: 'extensions', labelKey: 'console.extensions', icon: Plug },
       { path: 'appearance', labelKey: 'console.appearance', icon: Palette },

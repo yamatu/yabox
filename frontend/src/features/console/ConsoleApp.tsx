@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useSessionStore } from '@/stores/session';
 import { ConsoleLayout } from '@/components/layout/ConsoleLayout';
@@ -19,6 +19,8 @@ import { ContentPage } from './ContentPage';
 import { GatewaysPage } from './GatewaysPage';
 import { ExtensionsPage } from './ExtensionsPage';
 import { MigrationPage } from './MigrationPage';
+
+const LazyReleasesPage = lazy(() => import('./ReleasesPage'));
 
 export function ConsoleApp() {
   const token = useSessionStore((s) => s.token);
@@ -74,6 +76,20 @@ export function ConsoleApp() {
         <Route index element={<DashboardPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/:section" element={<SettingsPage />} />
+        <Route
+          path="releases"
+          element={
+            <Suspense
+              fallback={
+                <div className="flex min-h-[280px] items-center justify-center">
+                  <PageLoader />
+                </div>
+              }
+            >
+              <LazyReleasesPage />
+            </Suspense>
+          }
+        />
         <Route path="nodes" element={<NodesPage />} />
         <Route path="hosts" element={<HostsPage />} />
         <Route path="groups-routes" element={<GroupsRoutesPage />} />

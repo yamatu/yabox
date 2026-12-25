@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowRight,
   Bell,
   Check,
   Code2,
@@ -19,10 +20,12 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  UploadCloud,
   Users,
   Webhook,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { runtime } from '@/lib/runtime';
 import { useSessionStore } from '@/stores/session';
 import {
   getConsolePlans,
@@ -1297,6 +1300,29 @@ export function SettingsPage() {
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--accent-primary)]/25 bg-[var(--accent-soft)]/45 p-4">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-card)] text-[var(--accent-primary)] shadow-xs">
+                          <UploadCloud className="h-4.5 w-4.5" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                            {t('settings.app.releasesBannerTitle')}
+                          </div>
+                          <p className="mt-0.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                            {t('settings.app.releasesBannerDesc')}
+                          </p>
+                        </div>
+                      </div>
+                      <Link
+                        to={`${runtime.consolePrefix.replace(/\/+$/, '')}/releases`}
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-transparent bg-[var(--btn-primary-bg)] px-3 text-xs font-medium text-[var(--btn-primary-fg)] shadow-[var(--shadow-card)] transition-all duration-150 hover:bg-[var(--btn-primary-hover)]"
+                      >
+                        <span>{t('settings.app.releasesBannerCta')}</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
+
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <Input
                         label={t('settings.app.winVer')}

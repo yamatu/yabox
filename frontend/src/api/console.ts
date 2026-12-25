@@ -7,6 +7,7 @@ import {
   apiPatch,
   apiPost,
   apiPut,
+  apiUploadWithProgress,
   type QueryParams,
 } from './client';
 import type {
@@ -24,6 +25,11 @@ import type {
   AgentConfigResponse,
   AppearanceConfigDTO,
   AppearanceFaviconResponseDTO,
+  AppReleaseCreateInput,
+  AppReleaseItem,
+  AppReleaseListResponse,
+  AppReleaseUpdateInput,
+  ClientRemoteConfigSettings,
   ConsoleBulletinDTO,
   ConsoleBulletinSavePayload,
   ConsoleCaseDetailDTO,
@@ -87,6 +93,7 @@ import type {
   TrafficRankItemDTO,
   TrafficResetLogDTO,
   TrafficResetStatsDTO,
+  UploadProgressCallback,
   UserTrafficStatDTO,
 } from '@/types/console';
 import type { GiftCardTypeDTO, HandoffUrlResponse } from '@/types/portal';
@@ -1054,4 +1061,120 @@ export function updateMigrationBridgeConfig(
   payload: MigrationBridgeConfigPayload,
 ): Promise<MigrationBridgeStatusDTO> {
   return apiPut<MigrationBridgeStatusDTO>(cPath('/migration/bridge-config'), payload);
+}
+
+// ============================================================================
+// 8. Client App Releases & Dynamic Remote Config
+// ============================================================================
+
+export function fetchReleases(): Promise<AppReleaseListResponse> {
+  return apiGet<AppReleaseListResponse>(cPath('/releases'));
+}
+
+export function uploadRelease(
+  payload: FormData | AppReleaseCreateInput,
+  onProgress?: UploadProgressCallback,
+  signal?: AbortSignal,
+): Promise<AppReleaseItem> {
+  if (payload instanceof FormData) {
+    return apiUploadWithProgress<AppReleaseItem>(cPath('/releases'), {
+      method: 'POST',
+      body: payload,
+      onProgress,
+      signal,
+    });
+  }
+
+  if (payload.storage_mode === 'external' && !payload.file) {
+    return apiUploadWithProgress<AppReleaseItem>(cPath('/releases'), {
+      method: 'POST',
+      body: {
+        platform: payload.platform,
+        version: payload.version,
+        description: payload.description,
+        release_notes: payload.release_notes ?? '',
+        force_update: Boolean(payload.force_update),
+        direct_download: payload.direct_download !== false,
+        active: payload.active !== false,
+        storage_mode: 'external',
+        external_url: payload.external_url ?? '',
+        sha256: payload.sha256 ?? '',
+        file_size: payload.file_size ?? 0,
+      },
+      onProgress,
+      signal,
+    });
+  }
+
+  const form = new FormData();
+  form.append('platform', payload.platform);
+  form.append('version', payload.version);
+  form.append('description', payload.description);
+  form.append('release_notes', payload.release_notes ?? '');
+  form.append('force_update', payload.force_update ? 'true' : 'false');
+  form.append('direct_download', payload.direct_download !== false ? 'true' : 'false');
+  form.append('active', payload.active !== false ? 'true' : 'false');
+  form.append('storage_mode', payload.storage_mode);
+  if (payload.external_url) {
+    form.append('external_url', payload.external_url);
+  }
+  if (payload.sha256) {
+    form.append('sha256', payload.sha256);
+  }
+  if (payload.file_size !== undefined && payload.file_size > 0) {
+    form.append('file_size', String(payload.file_size));
+  }
+  if (payload.file) {
+    form.append('file', payload.file, payload.file.name);
+  }
+
+  return apiUploadWithProgress<AppReleaseItem>(cPath('/releases'), {
+    method: 'POST',
+    body: form,
+    onProgress,
+    signal,
+  });
+}
+
+export function updateRelease(
+  id: number,
+  payload: AppReleaseUpdateInput,
+): Promise<AppReleaseItem> {
+  return apiPut<AppReleaseItem>(cPath(`/releases/${id}`), payload);
+}
+
+export function replaceReleaseFile(
+  id: number,
+  file: File,
+  onProgress?: UploadProgressCallback,
+  signal?: AbortSignal,
+): Promise<AppReleaseItem> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  return apiUploadWithProgress<AppReleaseItem>(cPath(`/releases/${id}/file`), {
+    method: 'POST',
+    body: form,
+    onProgress,
+    signal,
+  });
+}
+
+export function activateRelease(id: number): Promise<AppReleaseItem> {
+  return apiPost<AppReleaseItem>(cPath(`/releases/${id}/activate`));
+}
+
+export function deleteRelease(id: number): Promise<{ deleted: boolean }> {
+  return apiDelete<{ deleted: boolean }>(cPath(`/releases/${id}`));
+}
+
+export function saveClientRemoteConfig(
+  payload: ClientRemoteConfigSettings,
+): Promise<{
+  client_config: ClientRemoteConfigSettings;
+  generated_config: Record<string, unknown>;
+}> {
+  return apiPut<{
+    client_config: ClientRemoteConfigSettings;
+    generated_config: Record<string, unknown>;
+  }>(cPath('/releases/client-config'), payload);
 }

@@ -36,6 +36,7 @@ services:
       YABOX_DB_DRIVER: "sqlite"
       YABOX_DB_DSN: "/data/app.db"
       YABOX_DB_TIMEZONE: "Asia/Shanghai"
+      YABOX_RELEASES_DIR: "/data/releases"
       YABOX_CACHE_DRIVER: "memory"
     volumes:
       # Mount your customized config.yaml read-only (optional if using ENV overrides)
@@ -78,6 +79,7 @@ services:
       YABOX_DB_DSN: "${YABOX_MYSQL_DSN:-yabox:CHANGE_ME_STRONG_PASS@tcp(mysql:3306)/yabox?charset=utf8mb4&parseTime=True&loc=Asia%2FShanghai}"
       YABOX_DB_TABLE_PREFIX: "v2_"
       YABOX_DB_TIMEZONE: "Asia/Shanghai"
+      YABOX_RELEASES_DIR: "/data/releases"
       YABOX_REDIS_ENABLED: "true"
       YABOX_REDIS_ADDR: "redis:6379"
       YABOX_REDIS_PASSWORD: "${YABOX_REDIS_PASSWORD:-}"

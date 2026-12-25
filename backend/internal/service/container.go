@@ -36,6 +36,7 @@ type Container struct {
 	MailTemplate    *MailTemplateService
 	Telegram        *TelegramService
 	PluginExt       *PluginExtService
+	Release         *ReleaseService
 	PaymentRegistry *payment.Registry
 	Payment         *payment.GatewayService
 
@@ -73,6 +74,7 @@ func NewContainer(db *gorm.DB, cacheStore cache.Store, cfg *config.Config, mailS
 	statSvc := NewStatService(db)
 	telegramSvc := NewTelegramService(db, cfg, settingSvc, ticketSvc)
 	pluginExtSvc := NewPluginExtService(db, cacheStore, payReg)
+	releaseSvc := NewReleaseService(db, settingSvc, cfg)
 
 	// Cross-wire internal B2 notifications (Ticket -> Telegram admin alert, Order paid -> Telegram admin alert).
 	ticketSvc.SetAdminNotifier(func(ctx context.Context, text string) {
@@ -107,6 +109,7 @@ func NewContainer(db *gorm.DB, cacheStore cache.Store, cfg *config.Config, mailS
 		MailTemplate:    mailTplSvc,
 		Telegram:        telegramSvc,
 		PluginExt:       pluginExtSvc,
+		Release:         releaseSvc,
 		PaymentRegistry: payReg,
 		Payment:         paySvc,
 		nodeSync:        NoopNodeSyncNotifier{},

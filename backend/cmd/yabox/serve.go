@@ -75,6 +75,9 @@ func runServe(args []string) error {
 	defer func() { _ = store.Close() }()
 
 	// 3. Wire core domain services & seed protected built-in extensions.
+	if relDir, err := cfg.EnsureReleasesDir(); err != nil {
+		slog.Warn("ensure releases storage directory warning", "dir", relDir, "error", err)
+	}
 	services := service.NewContainer(db, store, cfg, mailer.NewSMTPMailer())
 	if err := services.PluginExt.EnsureDefaults(context.Background()); err != nil {
 		slog.Warn("ensure default plugins warning", "error", err)

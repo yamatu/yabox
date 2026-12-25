@@ -228,6 +228,9 @@ const zhCN = {
   'settings.app.androidUrl': 'Android 下载链接',
   'settings.app.customHtml': '自定义前端 Head / Body 代码片段（可选）',
   'settings.app.customHtmlHint': '仅粘贴可信客服组件或统计代码；错误 HTML/脚本可能影响页面加载或引入安全风险',
+  'settings.app.releasesBannerTitle': '客户端更新与安装包托管',
+  'settings.app.releasesBannerDesc': '支持直接上传多平台安装包、自动计算 SHA-256、一键切换或回滚生效版本并实时生成远程 config.json。',
+  'settings.app.releasesBannerCta': '前往客户端更新与安装包管理',
 
   // 8. Safe
   'settings.safe.emailVerify': '注册时强制验证邮箱验证码',
@@ -1357,6 +1360,9 @@ const enUS: Record<InfraTranslationKey, string> = {
   'settings.app.androidUrl': 'Android Download URL',
   'settings.app.customHtml': 'Custom Head / Body Snippet (Optional)',
   'settings.app.customHtmlHint': 'Only paste trusted widgets or analytics; malformed markup or untrusted scripts can break rendering or create XSS risk',
+  'settings.app.releasesBannerTitle': 'Client Releases & Package Hosting',
+  'settings.app.releasesBannerDesc': 'Upload platform installers directly, compute SHA-256 automatically, switch active versions, and serve live remote config.json.',
+  'settings.app.releasesBannerCta': 'Open Client Releases Manager',
 
   'settings.safe.emailVerify': 'Require Email Verification OTP on Registration',
   'settings.safe.gmailLimit': 'Block Gmail Alias Variants (+ / dot normalization)',

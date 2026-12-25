@@ -42,6 +42,7 @@ func AllModels() []any {
 		&model.MailTemplate{},
 		&model.MailLog{},
 		&model.AdminAuditLog{},
+		&model.AppRelease{},
 	}
 }
 
