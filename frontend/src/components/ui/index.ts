@@ -5,6 +5,7 @@ export * from './ConfirmDialog';
 export * from './DataTable';
 export * from './Drawer';
 export * from './EmptyState';
+export * from './ErrorBoundary';
 export * from './format';
 export * from './Input';
 export * from './MarkdownView';

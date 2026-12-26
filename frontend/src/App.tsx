@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { runtime } from '@/lib/runtime';
@@ -9,7 +9,7 @@ import {
   useSessionStore,
 } from '@/stores/session';
 import { PortalRoutes } from '@/features/portal';
-import { PageLoader } from '@/components/ui';
+import { ErrorBoundary, PageLoader } from '@/components/ui';
 
 // Operator console is code-split into separate lazy chunks so unauthenticated
 // visitors on / never download console modules.
@@ -63,31 +63,40 @@ function AppRuntimeSync() {
   return null;
 }
 
-export function App() {
+function AppRoutes() {
+  const location = useLocation();
   const consoleBase = runtime.consolePrefix.replace(/\/+$/, '');
   const consoleRoutePattern = `${consoleBase}/*`;
 
   return (
+    <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
+      <Routes>
+        <Route
+          path={consoleRoutePattern}
+          element={
+            <Suspense
+              fallback={
+                <div className="flex min-h-screen items-center justify-center bg-[var(--surface-canvas)]">
+                  <PageLoader />
+                </div>
+              }
+            >
+              <LazyConsoleApp />
+            </Suspense>
+          }
+        />
+        <Route path="/*" element={<PortalRoutes />} />
+      </Routes>
+    </ErrorBoundary>
+  );
+}
+
+export function App() {
+  return (
     <QueryClientProvider client={queryClient}>
       <AppRuntimeSync />
       <BrowserRouter>
-        <Routes>
-          <Route
-            path={consoleRoutePattern}
-            element={
-              <Suspense
-                fallback={
-                  <div className="flex min-h-screen items-center justify-center bg-[var(--surface-canvas)]">
-                    <PageLoader />
-                  </div>
-                }
-              >
-                <LazyConsoleApp />
-              </Suspense>
-            }
-          />
-          <Route path="/*" element={<PortalRoutes />} />
-        </Routes>
+        <AppRoutes />
       </BrowserRouter>
       <Toaster position="top-right" richColors />
     </QueryClientProvider>

@@ -1,8 +1,8 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useSessionStore } from '@/stores/session';
 import { ConsoleLayout } from '@/components/layout/ConsoleLayout';
-import { PageLoader } from '@/components/ui';
+import { ErrorBoundary, PageLoader } from '@/components/ui';
 import { ConsoleLoginPage } from './ConsoleLoginPage';
 import { DashboardPage } from './DashboardPage';
 import { SettingsPage } from './SettingsPage';
@@ -23,6 +23,7 @@ import { MigrationPage } from './MigrationPage';
 const LazyReleasesPage = lazy(() => import('./ReleasesPage'));
 
 export function ConsoleApp() {
+  const location = useLocation();
   const token = useSessionStore((s) => s.token);
   const role = useSessionStore((s) => s.role);
   const profile = useSessionStore((s) => s.profile);
@@ -70,43 +71,53 @@ export function ConsoleApp() {
     return <ConsoleLoginPage />;
   }
 
+  const routeResetKey = `${location.pathname}${location.search}`;
+
   return (
     <ConsoleLayout>
-      <Routes>
-        <Route index element={<DashboardPage />} />
-        <Route path="settings" element={<SettingsPage />} />
-        <Route path="settings/:section" element={<SettingsPage />} />
-        <Route
-          path="releases"
-          element={
-            <Suspense
-              fallback={
-                <div className="flex min-h-[280px] items-center justify-center">
-                  <PageLoader />
-                </div>
-              }
-            >
-              <LazyReleasesPage />
-            </Suspense>
-          }
-        />
-        <Route path="nodes" element={<NodesPage />} />
-        <Route path="hosts" element={<HostsPage />} />
-        <Route path="groups-routes" element={<GroupsRoutesPage />} />
-        <Route path="plans" element={<PlansPage />} />
-        <Route path="orders" element={<OrdersPage />} />
-        <Route path="vouchers" element={<VouchersPage />} />
-        <Route path="gift-cards" element={<GiftCardsPage />} />
-        <Route path="users" element={<UsersPage defaultTab="users" />} />
-        <Route path="traffic-resets" element={<UsersPage defaultTab="resets" />} />
-        <Route path="tickets" element={<TicketsPage />} />
-        <Route path="content" element={<ContentPage />} />
-        <Route path="gateways" element={<GatewaysPage />} />
-        <Route path="extensions" element={<ExtensionsPage defaultTab="extensions" />} />
-        <Route path="appearance" element={<ExtensionsPage defaultTab="appearance" />} />
-        <Route path="migration" element={<MigrationPage />} />
-        <Route path="*" element={<Navigate to="." replace />} />
-      </Routes>
+      <ErrorBoundary resetKey={routeResetKey} variant="inline">
+        <Routes>
+          <Route index element={<DashboardPage />} />
+          <Route path="settings" element={<SettingsPage />} />
+          <Route path="settings/:section" element={<SettingsPage />} />
+          <Route
+            path="releases"
+            element={
+              <ErrorBoundary
+                key={location.pathname}
+                resetKey={routeResetKey}
+                variant="inline"
+              >
+                <Suspense
+                  fallback={
+                    <div className="flex min-h-[280px] items-center justify-center">
+                      <PageLoader />
+                    </div>
+                  }
+                >
+                  <LazyReleasesPage />
+                </Suspense>
+              </ErrorBoundary>
+            }
+          />
+          <Route path="nodes" element={<NodesPage />} />
+          <Route path="hosts" element={<HostsPage />} />
+          <Route path="groups-routes" element={<GroupsRoutesPage />} />
+          <Route path="plans" element={<PlansPage />} />
+          <Route path="orders" element={<OrdersPage />} />
+          <Route path="vouchers" element={<VouchersPage />} />
+          <Route path="gift-cards" element={<GiftCardsPage />} />
+          <Route path="users" element={<UsersPage defaultTab="users" />} />
+          <Route path="traffic-resets" element={<UsersPage defaultTab="resets" />} />
+          <Route path="tickets" element={<TicketsPage />} />
+          <Route path="content" element={<ContentPage />} />
+          <Route path="gateways" element={<GatewaysPage />} />
+          <Route path="extensions" element={<ExtensionsPage defaultTab="extensions" />} />
+          <Route path="appearance" element={<ExtensionsPage defaultTab="appearance" />} />
+          <Route path="migration" element={<MigrationPage />} />
+          <Route path="*" element={<Navigate to="." replace />} />
+        </Routes>
+      </ErrorBoundary>
     </ConsoleLayout>
   );
 }

@@ -235,6 +235,190 @@ func TestSPATokenReplacementTitleGuardAndRouteIsolation(t *testing.T) {
 	}
 }
 
+func TestSPACustomAssetPrefixRewritesBundleAndCSS(t *testing.T) {
+	rawIndex := `<!doctype html><html><head><title>Portal</title><link rel="stylesheet" href="/static/a-4wKiOr4m.css" /><link rel='modulepreload' href='/static/c-DxmGWIRO.js' /><script type="module" src="/static/e-bGtUq01Y.js"></script></head><body><div id="root"></div></body></html>`
+	rawJS := `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["static/c-DAxv-v9Z.js","static/e-bGtUq01Y.js","static/a-4wKiOr4m.css"])))=>i.map(i=>d[i]);const a="/static/logo.png",b='/static/icon.svg',c=` + "`/static/${n}.png`" + `,d='static/extra.js',e=` + "`static/${m}.js`" + `,api="__APP_API_PREFIX__",ctl="__APP_CONSOLE_PREFIX__",hdr="__APP_AUTH_HEADER__",keep="/other/static/keep.js";`
+	rawMJS := `export const deps=["static/helper.mjs","/static/data.json"];`
+	rawCSS := `@font-face{font-family:Inter;src:url(/static/font.woff2) format("woff2");}.hero{background:url("/static/hero.png");}.card{background:url('/static/card.webp');}`
+	rawBin := []byte{0x77, 0x4f, 0x46, 0x32, '"', '/', 's', 't', 'a', 't', 'i', 'c', '/', 'x', '"'}
+
+	distFS := fstest.MapFS{
+		"index.html":          &fstest.MapFile{Data: []byte(rawIndex)},
+		"static/c-DxmGWIRO.js": &fstest.MapFile{Data: []byte(rawJS)},
+		"static/worker.mjs":   &fstest.MapFile{Data: []byte(rawMJS)},
+		"static/a-4wKiOr4m.css": &fstest.MapFile{Data: []byte(rawCSS)},
+		"static/font.woff2":   &fstest.MapFile{Data: append([]byte(nil), rawBin...)},
+	}
+
+	cfg := config.Default()
+	cfg.Routes.APIPrefix = "/e839c229"
+	cfg.Routes.ConsolePrefix = "/8bd2944f"
+	cfg.Routes.AssetPrefix = "/fd4524bb"
+	cfg.Auth.HeaderName = "X-Session-Token"
+	cfg.Stealth.DecoyMode = "nginx404"
+
+	responder := stealth.NewResponder(cfg)
+	spa, err := stealth.NewSPAHandlerFromFS(cfg, responder, nil, distFS, nil)
+	if err != nil {
+		t.Fatalf("NewSPAHandlerFromFS failed: %v", err)
+	}
+
+	r := gin.New()
+	r.Use(responder.HeadersMiddleware())
+	r.GET(cfg.Routes.AssetPrefix+"/*filepath", spa.ServeAsset)
+	r.HEAD(cfg.Routes.AssetPrefix+"/*filepath", spa.ServeAsset)
+	r.GET(cfg.Routes.ConsolePrefix, spa.ServeConsole)
+	r.GET(cfg.Routes.ConsolePrefix+"/*path", spa.ServeConsole)
+	r.NoRoute(spa.HandleNoRoute)
+
+	// 1. index.html rewrites /static/... -> /fd4524bb/... on both portal and lazy console routes
+	for _, route := range []string{"/", "/8bd2944f/releases"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, route, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", route, w.Code)
+		}
+		body := w.Body.String()
+		for _, want := range []string{
+			`href="/fd4524bb/a-4wKiOr4m.css"`,
+			`href='/fd4524bb/c-DxmGWIRO.js'`,
+			`src="/fd4524bb/e-bGtUq01Y.js"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET %s missing %q in HTML: %s", route, want, body)
+			}
+		}
+		if strings.Contains(body, "/static/") {
+			t.Errorf("GET %s leaked unrewritten /static/ in HTML: %s", route, body)
+		}
+	}
+
+	// 2. Compiled JS chunk rewrites __vite__mapDeps ("static/...") and quoted "/static/..." while serving under /fd4524bb/...
+	wJS := httptest.NewRecorder()
+	r.ServeHTTP(wJS, httptest.NewRequest(http.MethodGet, "/fd4524bb/c-DxmGWIRO.js", nil))
+	if wJS.Code != http.StatusOK {
+		t.Fatalf("GET /fd4524bb/c-DxmGWIRO.js status = %d, want 200", wJS.Code)
+	}
+	if ct := wJS.Header().Get("Content-Type"); ct != "application/javascript; charset=utf-8" {
+		t.Fatalf("JS Content-Type = %q, want application/javascript; charset=utf-8", ct)
+	}
+	jsBody := wJS.Body.String()
+	wantJS := `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["fd4524bb/c-DAxv-v9Z.js","fd4524bb/e-bGtUq01Y.js","fd4524bb/a-4wKiOr4m.css"])))=>i.map(i=>d[i]);const a="/fd4524bb/logo.png",b='/fd4524bb/icon.svg',c=` + "`/fd4524bb/${n}.png`" + `,d='fd4524bb/extra.js',e=` + "`fd4524bb/${m}.js`" + `,api="/e839c229",ctl="/8bd2944f",hdr="X-Session-Token",keep="/other/static/keep.js";`
+	if jsBody != wantJS {
+		t.Fatalf("rewritten JS mismatch:\n got: %s\nwant: %s", jsBody, wantJS)
+	}
+	if wJS.Body.Len() != len(wantJS) {
+		t.Fatalf("served JS length = %d, want rewritten length %d", wJS.Body.Len(), len(wantJS))
+	}
+	etag := wJS.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag header on rewritten JS asset")
+	}
+	// Matching ETag returns 304 Not Modified
+	req304 := httptest.NewRequest(http.MethodGet, "/fd4524bb/c-DxmGWIRO.js", nil)
+	req304.Header.Set("If-None-Match", etag)
+	w304 := httptest.NewRecorder()
+	r.ServeHTTP(w304, req304)
+	if w304.Code != http.StatusNotModified {
+		t.Fatalf("conditional JS GET status = %d, want 304", w304.Code)
+	}
+
+	// 3. .mjs bundle is also rewritten cleanly
+	wMJS := httptest.NewRecorder()
+	r.ServeHTTP(wMJS, httptest.NewRequest(http.MethodGet, "/fd4524bb/worker.mjs", nil))
+	if wMJS.Code != http.StatusOK {
+		t.Fatalf("GET /fd4524bb/worker.mjs status = %d, want 200", wMJS.Code)
+	}
+	wantMJS := `export const deps=["fd4524bb/helper.mjs","/fd4524bb/data.json"];`
+	if wMJS.Body.String() != wantMJS {
+		t.Fatalf("rewritten MJS = %q, want %q", wMJS.Body.String(), wantMJS)
+	}
+
+	// 4. CSS url(/static/...) / url("/static/...") / url('/static/...') are rewritten cleanly
+	wCSS := httptest.NewRecorder()
+	r.ServeHTTP(wCSS, httptest.NewRequest(http.MethodGet, "/fd4524bb/a-4wKiOr4m.css", nil))
+	if wCSS.Code != http.StatusOK {
+		t.Fatalf("GET /fd4524bb/a-4wKiOr4m.css status = %d, want 200", wCSS.Code)
+	}
+	if ct := wCSS.Header().Get("Content-Type"); ct != "text/css; charset=utf-8" {
+		t.Fatalf("CSS Content-Type = %q, want text/css; charset=utf-8", ct)
+	}
+	wantCSS := `@font-face{font-family:Inter;src:url(/fd4524bb/font.woff2) format("woff2");}.hero{background:url("/fd4524bb/hero.png");}.card{background:url('/fd4524bb/card.webp');}`
+	if wCSS.Body.String() != wantCSS {
+		t.Fatalf("rewritten CSS mismatch:\n got: %s\nwant: %s", wCSS.Body.String(), wantCSS)
+	}
+
+	// 5. Binary assets under /fd4524bb/... are served unmodified
+	wBin := httptest.NewRecorder()
+	r.ServeHTTP(wBin, httptest.NewRequest(http.MethodGet, "/fd4524bb/font.woff2", nil))
+	if wBin.Code != http.StatusOK || !bytes.Equal(wBin.Body.Bytes(), rawBin) {
+		t.Fatalf("binary asset corrupted: code=%d got=%x want=%x", wBin.Code, wBin.Body.Bytes(), rawBin)
+	}
+
+	// 6. Stealth invariant: requests to /static/... MUST still return identical neutral 404 when AssetPrefix != "/static"
+	wUnknown := httptest.NewRecorder()
+	r.ServeHTTP(wUnknown, httptest.NewRequest(http.MethodGet, "/nonexistent-probe-xyz", nil))
+	if wUnknown.Code != http.StatusNotFound {
+		t.Fatalf("probe status = %d, want 404", wUnknown.Code)
+	}
+	for _, legacyStatic := range []string{
+		"/static/c-DxmGWIRO.js",
+		"/static/c-DAxv-v9Z.js",
+		"/static/a-4wKiOr4m.css",
+		"/static/font.woff2",
+		"/fd4524bb/does-not-exist.js",
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, legacyStatic, nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404 NeutralNotFound", legacyStatic, w.Code)
+		}
+		if w.Body.String() != wUnknown.Body.String() {
+			t.Errorf("GET %s 404 body differs from neutral 404", legacyStatic)
+		}
+		if w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Errorf("GET %s leaked CORS header on 404", legacyStatic)
+		}
+	}
+
+	// 7. Unnormalized AssetPrefix (missing leading slash / trailing slash) normalizes identically,
+	// and default "/static" preserves original asset references with a distinct ETag.
+	cfgUnnorm := config.Default()
+	cfgUnnorm.Routes.APIPrefix = cfg.Routes.APIPrefix
+	cfgUnnorm.Routes.ConsolePrefix = cfg.Routes.ConsolePrefix
+	cfgUnnorm.Routes.AssetPrefix = "fd4524bb/"
+	cfgUnnorm.Auth.HeaderName = cfg.Auth.HeaderName
+	spaUnnorm, err := stealth.NewSPAHandlerFromFS(cfgUnnorm, stealth.NewResponder(cfgUnnorm), nil, distFS, nil)
+	if err != nil {
+		t.Fatalf("NewSPAHandlerFromFS(unnormalized) failed: %v", err)
+	}
+	if gotBytes, _, ok := spaUnnorm.Asset("/fd4524bb/c-DxmGWIRO.js"); !ok || string(gotBytes) != wantJS {
+		t.Fatalf("unnormalized asset prefix did not produce identical JS: ok=%v got=%q", ok, string(gotBytes))
+	}
+
+	cfgDefault := config.Default()
+	cfgDefault.Routes.APIPrefix = cfg.Routes.APIPrefix
+	cfgDefault.Routes.ConsolePrefix = cfg.Routes.ConsolePrefix
+	cfgDefault.Auth.HeaderName = cfg.Auth.HeaderName
+	spaDefault, err := stealth.NewSPAHandlerFromFS(cfgDefault, stealth.NewResponder(cfgDefault), nil, distFS, nil)
+	if err != nil {
+		t.Fatalf("NewSPAHandlerFromFS(default) failed: %v", err)
+	}
+	rDef := gin.New()
+	rDef.GET("/static/*filepath", spaDefault.ServeAsset)
+	wDefJS := httptest.NewRecorder()
+	rDef.ServeHTTP(wDefJS, httptest.NewRequest(http.MethodGet, "/static/c-DxmGWIRO.js", nil))
+	if wDefJS.Code != http.StatusOK {
+		t.Fatalf("default /static JS status = %d, want 200", wDefJS.Code)
+	}
+	if !strings.Contains(wDefJS.Body.String(), `"static/c-DAxv-v9Z.js"`) || !strings.Contains(wDefJS.Body.String(), `"/static/logo.png"`) {
+		t.Fatalf("default /static unexpectedly rewrote JS: %s", wDefJS.Body.String())
+	}
+	if wDefJS.Header().Get("ETag") == etag {
+		t.Fatalf("expected rewritten asset ETag %s to differ from default /static ETag", etag)
+	}
+}
+
 type mapFaviconSettings map[string]string
 
 func (m mapFaviconSettings) GetString(_ context.Context, key, def string) string {

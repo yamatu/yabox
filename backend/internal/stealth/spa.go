@@ -166,10 +166,7 @@ func NewSPAHandlerFromFS(cfg *config.Config, responder *Responder, titleFn Title
 }
 
 func (h *SPAHandler) loadDistFS(fsys fs.FS) error {
-	assetPrefix := strings.TrimRight(h.cfg.Routes.AssetPrefix, "/")
-	if assetPrefix == "" {
-		assetPrefix = "/static"
-	}
+	assetPrefix := normalizeAssetPrefix(h.cfg.Routes.AssetPrefix)
 
 	return fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -203,6 +200,9 @@ func (h *SPAHandler) loadDistFS(fsys fs.FS) error {
 
 		data := raw
 		ext := strings.ToLower(path.Ext(cleanRel))
+		if assetPrefix != "" && assetPrefix != "/static" {
+			data = rewriteAssetPrefix(data, ext, assetPrefix)
+		}
 		if ext == ".js" || ext == ".mjs" {
 			data = replaceRuntimeTokens(data, h.cfg)
 		}
@@ -468,12 +468,64 @@ func replaceRuntimeTokens(data []byte, cfg *config.Config) []byte {
 	return out
 }
 
+func normalizeAssetPrefix(assetPrefix string) string {
+	p := strings.TrimSpace(assetPrefix)
+	if p == "" {
+		return "/static"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	p = strings.TrimRight(p, "/")
+	if p == "" {
+		return "/static"
+	}
+	return p
+}
+
+// rewriteAssetPrefix rewrites Vite's compiled "static/" and "/static/" asset references
+// inside JS/MJS bundles (such as __vite__mapDeps lazy preload arrays) and CSS url() rules
+// whenever Routes.AssetPrefix is customized away from "/static".
+func rewriteAssetPrefix(raw []byte, ext, assetPrefix string) []byte {
+	prefix := strings.TrimSpace(assetPrefix)
+	if prefix == "" {
+		return raw
+	}
+	if !strings.HasPrefix(prefix, "/") {
+		prefix = "/" + prefix
+	}
+	prefix = strings.TrimRight(prefix, "/")
+	if prefix == "" || prefix == "/static" {
+		return raw
+	}
+	trimmed := strings.TrimPrefix(prefix, "/")
+
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".js", ".mjs":
+		out := bytes.ReplaceAll(raw, []byte(`"/static/`), []byte(`"`+prefix+`/`))
+		out = bytes.ReplaceAll(out, []byte(`'/static/`), []byte(`'`+prefix+`/`))
+		out = bytes.ReplaceAll(out, []byte("`/static/"), []byte("`"+prefix+"/"))
+		out = bytes.ReplaceAll(out, []byte(`"static/`), []byte(`"`+trimmed+`/`))
+		out = bytes.ReplaceAll(out, []byte(`'static/`), []byte(`'`+trimmed+`/`))
+		out = bytes.ReplaceAll(out, []byte("`static/"), []byte("`"+trimmed+"/"))
+		return out
+	case ".css":
+		out := bytes.ReplaceAll(raw, []byte(`url(/static/`), []byte(`url(`+prefix+`/`))
+		out = bytes.ReplaceAll(out, []byte(`url("/static/`), []byte(`url("`+prefix+`/`))
+		out = bytes.ReplaceAll(out, []byte(`url('/static/`), []byte(`url('`+prefix+`/`))
+		return out
+	default:
+		return raw
+	}
+}
+
 func prepareIndexTemplate(raw []byte, assetPrefix string) []byte {
 	out := append([]byte(nil), raw...)
 	// If operator customized asset_prefix away from "/static", rewrite asset links in index.html.
-	if assetPrefix != "/static" {
-		out = bytes.ReplaceAll(out, []byte(`"/static/`), []byte(`"`+assetPrefix+`/`))
-		out = bytes.ReplaceAll(out, []byte(`'/static/`), []byte(`'`+assetPrefix+`/`))
+	prefix := normalizeAssetPrefix(assetPrefix)
+	if prefix != "/static" {
+		out = bytes.ReplaceAll(out, []byte(`"/static/`), []byte(`"`+prefix+`/`))
+		out = bytes.ReplaceAll(out, []byte(`'/static/`), []byte(`'`+prefix+`/`))
 	}
 	// Inject SVG favicon link if not already present.
 	if !bytes.Contains(bytes.ToLower(out), []byte(`rel="icon"`)) && !bytes.Contains(bytes.ToLower(out), []byte(`rel='icon'`)) {
